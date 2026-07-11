@@ -1,0 +1,6 @@
+* text=auto eol=lf
+
+*.dll binary
+*.exe binary
+*.ttf binary
+*.sl2 binary

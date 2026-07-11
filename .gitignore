@@ -1,0 +1,35 @@
+# Build products
+/build/
+/out/
+/dist/
+/.cache/
+
+# IDE and local configuration
+/.vs/
+/.vscode/
+/.idea/
+*.user
+*.suo
+
+# Native binaries and debug artifacts
+*.dll
+*.exe
+*.lib
+*.a
+*.pdb
+*.ilk
+*.dmp
+*.log
+
+# Authorized reference material and reverse-engineering databases
+/reference/authorized/*
+!/reference/authorized/.gitkeep
+/Sekiro-Online-*-reference/
+/analysis/ghidra/
+/analysis/x64dbg/
+/analysis/captures/
+
+# Game-owned or user-owned data
+*.sl2
+*.bak
+steam_appid.txt
