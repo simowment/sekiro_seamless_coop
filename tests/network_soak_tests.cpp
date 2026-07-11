@@ -1,9 +1,8 @@
-#include "coop/clock.hpp"
 #include "coop/fault_injecting_transport.hpp"
 #include "coop/logger.hpp"
 #include "coop/loopback_transport.hpp"
-#include "coop/random.hpp"
 #include "coop/session.hpp"
+#include "test_support.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -11,7 +10,6 @@
 #include <cstdint>
 #include <iostream>
 #include <memory>
-#include <span>
 #include <string>
 
 namespace {
@@ -27,36 +25,6 @@ void check(bool condition, const char* expression, int line) {
 }
 
 #define CHECK(expression) check(static_cast<bool>(expression), #expression, __LINE__)
-
-struct ClockState {
-    coop::IClock::TimePoint now{};
-};
-
-class ManualClock final : public coop::IClock {
-public:
-    explicit ManualClock(std::shared_ptr<ClockState> state) : state_(std::move(state)) {}
-    [[nodiscard]] TimePoint now() const noexcept override { return state_->now; }
-
-private:
-    std::shared_ptr<ClockState> state_;
-};
-
-class DeterministicRandomSource final : public coop::IRandomSource {
-public:
-    explicit DeterministicRandomSource(std::uint8_t seed) : next_(seed == 0 ? 1 : seed) {}
-
-    bool fill(std::span<std::byte> destination, std::string& error) noexcept override {
-        error.clear();
-        for (auto& value : destination) {
-            value = static_cast<std::byte>(next_++);
-            if (next_ == 0) next_ = 1;
-        }
-        return true;
-    }
-
-private:
-    std::uint8_t next_;
-};
 
 struct SoakSummary {
     coop::SessionState host_state{};
@@ -119,25 +87,29 @@ SoakSummary run_soak() {
     constexpr std::uint64_t step_ms = 10;
 
     auto network = std::make_shared<coop::LoopbackNetwork>();
-    auto clock_state = std::make_shared<ClockState>();
+    auto clock_state = std::make_shared<coop::test::ManualClockState>();
 
     auto host_loopback = std::make_unique<coop::LoopbackTransport>(network);
     auto* host_loopback_view = host_loopback.get();
     auto host_fault = std::make_unique<coop::FaultInjectingTransport>(
-        std::move(host_loopback), std::make_unique<ManualClock>(clock_state), fault_config(0xA11CE));
+        std::move(host_loopback), std::make_unique<coop::test::ManualClock>(clock_state),
+        fault_config(0xA11CE));
     auto* host_fault_view = host_fault.get();
-    coop::CoopSession host(std::move(host_fault), std::make_unique<ManualClock>(clock_state),
+    coop::CoopSession host(std::move(host_fault),
+                           std::make_unique<coop::test::ManualClock>(clock_state),
                            std::make_unique<coop::NullLogger>(),
-                           std::make_unique<DeterministicRandomSource>(std::uint8_t{1}));
+                           coop::test::deterministic_random(std::uint8_t{1}));
 
     auto client_loopback = std::make_unique<coop::LoopbackTransport>(network);
     auto* client_loopback_view = client_loopback.get();
     auto client_fault = std::make_unique<coop::FaultInjectingTransport>(
-        std::move(client_loopback), std::make_unique<ManualClock>(clock_state), fault_config(0xB0B));
+        std::move(client_loopback), std::make_unique<coop::test::ManualClock>(clock_state),
+        fault_config(0xB0B));
     auto* client_fault_view = client_fault.get();
-    coop::CoopSession client(std::move(client_fault), std::make_unique<ManualClock>(clock_state),
+    coop::CoopSession client(std::move(client_fault),
+                             std::make_unique<coop::test::ManualClock>(clock_state),
                              std::make_unique<coop::NullLogger>(),
-                             std::make_unique<DeterministicRandomSource>(std::uint8_t{33}));
+                             coop::test::deterministic_random(std::uint8_t{33}));
 
     std::string error;
     auto host_configuration = session_config(coop::SessionRole::host);

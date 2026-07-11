@@ -1,7 +1,7 @@
-#include "coop/clock.hpp"
 #include "coop/logger.hpp"
 #include "coop/loopback_transport.hpp"
 #include "coop/session.hpp"
+#include "test_support.hpp"
 
 #include <array>
 #include <chrono>
@@ -29,34 +29,6 @@ void check(bool condition, const char* expression, int line) {
 
 #define CHECK(expression) check(static_cast<bool>(expression), #expression, __LINE__)
 
-struct ClockState {
-    coop::IClock::TimePoint now{};
-};
-
-class ManualClock final : public coop::IClock {
-public:
-    explicit ManualClock(std::shared_ptr<ClockState> state) : state_(std::move(state)) {}
-    [[nodiscard]] TimePoint now() const noexcept override { return state_->now; }
-
-private:
-    std::shared_ptr<ClockState> state_;
-};
-
-class DeterministicRandomSource final : public coop::IRandomSource {
-public:
-    bool fill(std::span<std::byte> destination, std::string& error) noexcept override {
-        error.clear();
-        for (auto& value : destination) {
-            value = static_cast<std::byte>(next_++);
-            if (next_ == 0) next_ = 1;
-        }
-        return true;
-    }
-
-private:
-    std::uint8_t next_{1};
-};
-
 class FailingRandomSource final : public coop::IRandomSource {
 public:
     bool fill(std::span<std::byte>, std::string& error) noexcept override {
@@ -64,10 +36,6 @@ public:
         return false;
     }
 };
-
-std::unique_ptr<coop::IRandomSource> test_random() {
-    return std::make_unique<DeterministicRandomSource>();
-}
 
 class RecordingTransport final : public coop::ITransport {
 public:
@@ -144,16 +112,16 @@ coop::PlayerState player_state(float x) {
 
 void test_deterministic_exchange_and_leave() {
     auto network = std::make_shared<coop::LoopbackNetwork>();
-    auto clock_state = std::make_shared<ClockState>();
+    auto clock_state = std::make_shared<coop::test::ManualClockState>();
     coop::CoopSession host(std::make_unique<coop::LoopbackTransport>(network),
-                           std::make_unique<ManualClock>(clock_state),
-                           std::make_unique<coop::NullLogger>(), test_random());
+                           std::make_unique<coop::test::ManualClock>(clock_state),
+                           std::make_unique<coop::NullLogger>(), coop::test::deterministic_random());
     auto recording_transport = std::make_unique<RecordingTransport>(
         std::make_unique<coop::LoopbackTransport>(network));
     auto* recorder = recording_transport.get();
     coop::CoopSession client(std::move(recording_transport),
-                             std::make_unique<ManualClock>(clock_state),
-                             std::make_unique<coop::NullLogger>(), test_random());
+                             std::make_unique<coop::test::ManualClock>(clock_state),
+                             std::make_unique<coop::NullLogger>(), coop::test::deterministic_random());
 
     std::string error;
     auto host_config = configuration(coop::SessionRole::host);
@@ -221,16 +189,16 @@ void test_loopback_queue_is_bounded() {
 
 void test_reconnect_preserves_session() {
     auto network = std::make_shared<coop::LoopbackNetwork>();
-    auto clock_state = std::make_shared<ClockState>();
+    auto clock_state = std::make_shared<coop::test::ManualClockState>();
     coop::CoopSession host(std::make_unique<coop::LoopbackTransport>(network),
-                           std::make_unique<ManualClock>(clock_state),
-                           std::make_unique<coop::NullLogger>(), test_random());
+                           std::make_unique<coop::test::ManualClock>(clock_state),
+                           std::make_unique<coop::NullLogger>(), coop::test::deterministic_random());
     auto recording_transport = std::make_unique<RecordingTransport>(
         std::make_unique<coop::LoopbackTransport>(network));
     auto* recorder = recording_transport.get();
     coop::CoopSession client(std::move(recording_transport),
-                             std::make_unique<ManualClock>(clock_state),
-                             std::make_unique<coop::NullLogger>(), test_random());
+                             std::make_unique<coop::test::ManualClock>(clock_state),
+                             std::make_unique<coop::NullLogger>(), coop::test::deterministic_random());
 
     std::string error;
     auto host_config = configuration(coop::SessionRole::host);
@@ -279,13 +247,13 @@ void test_reconnect_preserves_session() {
 
 void test_incompatible_build_is_rejected() {
     auto network = std::make_shared<coop::LoopbackNetwork>();
-    auto clock_state = std::make_shared<ClockState>();
+    auto clock_state = std::make_shared<coop::test::ManualClockState>();
     coop::CoopSession host(std::make_unique<coop::LoopbackTransport>(network),
-                           std::make_unique<ManualClock>(clock_state),
-                           std::make_unique<coop::NullLogger>(), test_random());
+                           std::make_unique<coop::test::ManualClock>(clock_state),
+                           std::make_unique<coop::NullLogger>(), coop::test::deterministic_random());
     coop::CoopSession client(std::make_unique<coop::LoopbackTransport>(network),
-                             std::make_unique<ManualClock>(clock_state),
-                             std::make_unique<coop::NullLogger>(), test_random());
+                             std::make_unique<coop::test::ManualClock>(clock_state),
+                             std::make_unique<coop::NullLogger>(), coop::test::deterministic_random());
 
     std::string error;
     auto host_config = configuration(coop::SessionRole::host);
@@ -306,13 +274,13 @@ void test_incompatible_build_is_rejected() {
 
 void test_player_state_only_capability() {
     auto network = std::make_shared<coop::LoopbackNetwork>();
-    auto clock_state = std::make_shared<ClockState>();
+    auto clock_state = std::make_shared<coop::test::ManualClockState>();
     coop::CoopSession host(std::make_unique<coop::LoopbackTransport>(network),
-                           std::make_unique<ManualClock>(clock_state),
-                           std::make_unique<coop::NullLogger>(), test_random());
+                           std::make_unique<coop::test::ManualClock>(clock_state),
+                           std::make_unique<coop::NullLogger>(), coop::test::deterministic_random());
     coop::CoopSession client(std::make_unique<coop::LoopbackTransport>(network),
-                             std::make_unique<ManualClock>(clock_state),
-                             std::make_unique<coop::NullLogger>(), test_random());
+                             std::make_unique<coop::test::ManualClock>(clock_state),
+                             std::make_unique<coop::NullLogger>(), coop::test::deterministic_random());
     std::string error;
     auto host_config = configuration(coop::SessionRole::host);
     host_config.capabilities = coop::kCapabilityPlayerState;
@@ -333,13 +301,13 @@ void test_player_state_only_capability() {
 
 void test_host_goodbye_stops_client() {
     auto network = std::make_shared<coop::LoopbackNetwork>();
-    auto clock_state = std::make_shared<ClockState>();
+    auto clock_state = std::make_shared<coop::test::ManualClockState>();
     coop::CoopSession host(std::make_unique<coop::LoopbackTransport>(network),
-                           std::make_unique<ManualClock>(clock_state),
-                           std::make_unique<coop::NullLogger>(), test_random());
+                           std::make_unique<coop::test::ManualClock>(clock_state),
+                           std::make_unique<coop::NullLogger>(), coop::test::deterministic_random());
     coop::CoopSession client(std::make_unique<coop::LoopbackTransport>(network),
-                             std::make_unique<ManualClock>(clock_state),
-                             std::make_unique<coop::NullLogger>(), test_random());
+                             std::make_unique<coop::test::ManualClock>(clock_state),
+                             std::make_unique<coop::NullLogger>(), coop::test::deterministic_random());
     std::string error;
     CHECK(host.start(configuration(coop::SessionRole::host), error));
     auto client_config = configuration(coop::SessionRole::client);
@@ -363,10 +331,10 @@ void test_host_goodbye_stops_client() {
 
 void test_invalid_local_configuration() {
     auto network = std::make_shared<coop::LoopbackNetwork>();
-    auto clock_state = std::make_shared<ClockState>();
+    auto clock_state = std::make_shared<coop::test::ManualClockState>();
     coop::CoopSession session(std::make_unique<coop::LoopbackTransport>(network),
-                              std::make_unique<ManualClock>(clock_state),
-                              std::make_unique<coop::NullLogger>(), test_random());
+                              std::make_unique<coop::test::ManualClock>(clock_state),
+                              std::make_unique<coop::NullLogger>(), coop::test::deterministic_random());
     auto config = configuration(coop::SessionRole::host);
     config.capabilities = 0;
     std::string error;
@@ -384,15 +352,16 @@ void test_invalid_local_configuration() {
 
     bool threw = false;
     try {
-        coop::CoopSession invalid(nullptr, std::make_unique<ManualClock>(clock_state),
-                                  std::make_unique<coop::NullLogger>(), test_random());
+        coop::CoopSession invalid(nullptr, std::make_unique<coop::test::ManualClock>(clock_state),
+                                  std::make_unique<coop::NullLogger>(),
+                                  coop::test::deterministic_random());
     } catch (const std::invalid_argument&) {
         threw = true;
     }
     CHECK(threw);
 
     coop::CoopSession entropy_failure(std::make_unique<coop::LoopbackTransport>(network),
-                                      std::make_unique<ManualClock>(clock_state),
+                                      std::make_unique<coop::test::ManualClock>(clock_state),
                                       std::make_unique<coop::NullLogger>(),
                                       std::make_unique<FailingRandomSource>());
     error.clear();

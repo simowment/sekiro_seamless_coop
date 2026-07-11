@@ -1,5 +1,5 @@
-#include "coop/clock.hpp"
 #include "coop/mock_game_adapter.hpp"
+#include "test_support.hpp"
 
 #include <chrono>
 #include <cmath>
@@ -21,19 +21,10 @@ void check(bool condition, const char* expression, int line) {
 
 #define CHECK(expression) check(static_cast<bool>(expression), #expression, __LINE__)
 
-class ManualClock final : public coop::IClock {
-public:
-    [[nodiscard]] TimePoint now() const noexcept override { return now_; }
-    void advance(std::chrono::milliseconds amount) { now_ += amount; }
-
-private:
-    TimePoint now_{};
-};
-
 bool close(float first, float second) { return std::abs(first - second) <= 0.0001F; }
 
 void test_deterministic_player_paths() {
-    auto clock = std::make_shared<ManualClock>();
+    auto clock = std::make_shared<coop::test::ManualClock>();
     coop::MockGameAdapter host(coop::SessionRole::host, clock);
     coop::MockGameAdapter client(coop::SessionRole::client, clock);
 

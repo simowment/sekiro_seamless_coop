@@ -1,5 +1,6 @@
 #include "coop/fault_injecting_transport.hpp"
 #include "coop/loopback_transport.hpp"
+#include "test_support.hpp"
 
 #include <array>
 #include <chrono>
@@ -30,19 +31,6 @@ void check(bool condition, const char* expression, int line) {
 
 #define CHECK(expression) check(static_cast<bool>(expression), #expression, __LINE__)
 
-struct ClockState {
-    coop::IClock::TimePoint now{};
-};
-
-class ManualClock final : public coop::IClock {
-public:
-    explicit ManualClock(std::shared_ptr<ClockState> state) : state_(std::move(state)) {}
-    [[nodiscard]] TimePoint now() const noexcept override { return state_->now; }
-
-private:
-    std::shared_ptr<ClockState> state_;
-};
-
 std::vector<std::byte> bytes(std::initializer_list<unsigned int> values) {
     std::vector<std::byte> result;
     result.reserve(values.size());
@@ -54,9 +42,9 @@ class Harness {
 public:
     explicit Harness(coop::FaultInjectionConfig config)
         : network_(std::make_shared<coop::LoopbackNetwork>()),
-          clock_state_(std::make_shared<ClockState>()),
+          clock_state_(std::make_shared<coop::test::ManualClockState>()),
           impaired_(std::make_unique<coop::LoopbackTransport>(network_),
-                    std::make_unique<ManualClock>(clock_state_), config),
+                    std::make_unique<coop::test::ManualClock>(clock_state_), config),
           receiver_(network_) {
         std::string error;
         if (!impaired_.open(42'000, error)) throw std::runtime_error(error);
@@ -104,18 +92,18 @@ public:
 
 private:
     std::shared_ptr<coop::LoopbackNetwork> network_;
-    std::shared_ptr<ClockState> clock_state_;
+    std::shared_ptr<coop::test::ManualClockState> clock_state_;
     coop::FaultInjectingTransport impaired_;
     coop::LoopbackTransport receiver_;
 };
 
 bool rejects(coop::FaultInjectionConfig config) {
     auto network = std::make_shared<coop::LoopbackNetwork>();
-    auto state = std::make_shared<ClockState>();
+    auto state = std::make_shared<coop::test::ManualClockState>();
     try {
         coop::FaultInjectingTransport transport(
             std::make_unique<coop::LoopbackTransport>(network),
-            std::make_unique<ManualClock>(state), config);
+            std::make_unique<coop::test::ManualClock>(state), config);
     } catch (const std::invalid_argument&) {
         return true;
     }
@@ -164,10 +152,11 @@ void test_configuration_validation() {
     CHECK(rejects(config));
 
     auto network = std::make_shared<coop::LoopbackNetwork>();
-    auto state = std::make_shared<ClockState>();
+    auto state = std::make_shared<coop::test::ManualClockState>();
     bool rejected_null_inner = false;
     try {
-        coop::FaultInjectingTransport transport(nullptr, std::make_unique<ManualClock>(state));
+        coop::FaultInjectingTransport transport(
+            nullptr, std::make_unique<coop::test::ManualClock>(state));
     } catch (const std::invalid_argument&) {
         rejected_null_inner = true;
     }
