@@ -2,6 +2,7 @@
 #include "sekiro_1_06_lifecycle_hook.hpp"
 #include "sekiro_1_06_local_player_reader.hpp"
 #include "sekiro_1_06_net_player_hook.hpp"
+#include "sekiro_1_06_peer_position.hpp"
 #include "game_thread_mailbox.hpp"
 
 #if defined(COOP_HAS_GNS)
@@ -399,9 +400,16 @@ void worker_main() {
 #endif
                     g_session->tick(state);
                     publish_session_status();
+                    const auto current_state = g_session->state();
+
 #if !defined(SEKIRO_COOP_TEST_BUILD)
-                    if (g_session->state() == coop::SessionState::connected) {
+                    if (current_state == coop::SessionState::connected) {
                         if (auto remote_state = g_session->latest_remote_state()) {
+                            // Publish latest peer state to the cross-thread
+                            // bridge so the lifecycle canary can drive the
+                            // spawned phantom's transform on the game thread.
+                            sekiro106::peer_position::set_latest(*remote_state);
+
                             // Update the remote state for the callback.
                             // This is thread-safe: set_remote_state uses an
                             // atomic pointer to a static buffer.
@@ -444,11 +452,27 @@ void worker_main() {
                             }
                         }
                     } else {
+                        sekiro106::peer_position::set_latest(std::nullopt);
                         if (g_net_player_hook) {
                             g_net_player_hook->clear_remote_state();
                         }
                     }
 #endif
+
+                    // Auto-spawn on first transition to connected. We arm
+                    // the spawn attempt on the game thread via the mailbox
+                    // so FUN_140a4c910 / FUN_1408e6b50 only run from the
+                    // verified game-thread context. Cooldown inside the
+                    // hook prevents log flooding.
+                    static coop::SessionState s_previous_state = coop::SessionState::stopped;
+                    if (s_previous_state != current_state &&
+                        current_state == coop::SessionState::connected) {
+                        GameThreadMailbox::instance().enqueue([]() noexcept {
+                            Sekiro106LifecycleHook::attempt_auto_spawn(
+                                {11000500u, 11000100u, 11000200u, 10000u, 10000000u});
+                        });
+                    }
+                    s_previous_state = current_state;
                 }
             }
 

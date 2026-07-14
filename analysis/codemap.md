@@ -77,3 +77,23 @@ The build-specific facts produced here flow into:
 No analysis artifact is consumed directly by runtime code. All facts must
 be transcribed into the appropriate source files and guard-validated at
 runtime.
+
+## Current committed notes
+
+The bird's-eye summaries of each note live under
+[`docs/wiki/`](../../docs/wiki/index.md). The notes themselves are the
+canonical source of values.
+
+| Note | Source binary | Summary |
+|---|---|---|
+| `SEKIRO_1_06_RUNTIME_FACTS.md` | `sekiro.exe` 1.6.0.0 | Fingerprinted local-player worker, removed forwarding candidate, prohibited-assumption policy |
+| `SEKIRO_1_06_SPAWN_FUNCTION.md` | `sekiro.exe` 1.6.0.0 | Spawn chain `FUN_140a4c910` → `FUN_140a2ee70`, Path A/B canary results, open questions |
+| `SEKIRO_ONLINE_V205_STATIC_REPORT.md` | Sekiro Online v2.05 `dinput8.dll` | Static-clean-room PE inventory, component evidence, clean-room handoff |
+| `SEKIRO_ONLINE_V205_GHIDRA_MAP.md` | Sekiro Online v2.05 `dinput8.dll` | Labelled RVA inventory (function-level) |
+| `SEKIRO_ONLINE_V205_SESSION_INIT.md` | Sekiro Online v2.05 `dinput8.dll` | Boot + slot-allocation deep dive; references the Ghidra map labels and races the open layer-3 gap |
+
+`SEKIRO_ONLINE_V205_SESSION_INIT.md` is the deliverable for the
+"deep Ghidra research on the Sekiro Online DLL" task; it walks the
+proxy-to-transport boot chain with RVA evidence and is explicit
+about what cannot be established from the committed static evidence
+(`U` markers throughout).

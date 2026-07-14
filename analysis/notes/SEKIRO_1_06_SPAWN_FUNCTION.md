@@ -1,8 +1,16 @@
 # Sekiro 1.06 Character Spawn Function Analysis
 
-Status: **static analysis evidence; prologue-validated against the on-disk binary**
+Status: **historical evidence for paths that did not verify** — see [the active plan](../../docs/wiki/spawn.md) for Option A (full fake-online) which supersedes this work.
 
 Analysis date: 2026-07-14
+
+> **Forward pointer:** The legacy "Path A / Path B" trials documented below
+> have been archived. The active plan to spawn a `c0000` phantom is **Option A
+> — Full Fake-Online Spawn** (5 phases, documented in
+> [`docs/wiki/spawn.md`](../../docs/wiki/spawn.md)). A 2-3 day Frankenstein
+> fallback (Option B) exists for the case where Option A's Phase 1 stalls.
+> This file is preserved as the per-build RVAs and canary evidence for the
+> archived paths only.
 
 ## Profile
 
@@ -113,22 +121,14 @@ which returns `DAT_143d948e8 + 0x158`.
   function offset `+0x0E`. The cross-validation tool confirms the
   displacement resolves to `0x3D7A1E0`.
 
-## Sekiro Online DLL corroboration
+## Reference DLL architecture
 
-The decompiled Sekiro Online DLL (`B40DD9C3...`, Ghidra project under
-`analysis/ghidra/B40DD9C3.../`) confirms the same architecture:
-
-- It accesses `_DAT_143d7a1e0` (WorldChrMan) at the same RVA.
-- Its `GameFunctions.cpp` module wraps WorldChrMan access with an assertion
-  that aborts if the global is null.
-- It allocates `CNetPlayer` (8 bytes) and `CNetWorldChr` (16 bytes) wrapper
-  objects, suggesting a lightweight character-to-network mapping layer.
-- It has a `CSigScan` class for signature scanning and a
-  `NetPlayerMemoryManager` with a 250-entry bound.
-- It does **not** call `FUN_140a4c910` directly by address; instead it
-  uses the game's own dispatch mechanism through hooks, which is consistent
-  with the reference mod hooking the per-frame update function
-  (`FUN_140a7a080`) and injecting spawn requests into the dispatch queue.
+The decompiled Sekiro Online DLL (`B40DD9C3...`) corroborates this
+architecture and documents a hook-driven path through its
+`NetPlayerMemoryManager` instead of direct calls to `FUN_140a4c910`.
+Full coverage of the reference DLL's boot chain, slot allocation,
+vtable-patch strategy, and the open layer-3 gap lives in
+[`SEKIRO_ONLINE_V205_SESSION_INIT.md`](SEKIRO_ONLINE_V205_SESSION_INIT.md).
 
 ## Safety assessment
 
@@ -155,7 +155,7 @@ The decompiled Sekiro Online DLL (`B40DD9C3...`, Ghidra project under
 | Dispatch queue uses event type 0x32 with stride 0x38 | **Observed** (static) | Ghidra decompiled loop in the per-frame update |
 | Spawn call is safe from the game thread | **Not yet verified** | Requires a live canary test with a disposable save |
 
-## Live test — 2026-07-14
+## Live test — 2026-07-14 (Trial 1: dispatch-driven spawn call)
 
 A live canary was deployed with trace logging in `sekiro_1_06_character_spawner.cpp`.
 The game was loaded at the Dilapidated Temple idol. A `coop_lab` client connected
@@ -190,44 +190,11 @@ The character model ID `c0000` (confirmed by the Sekiro modding wiki as
 The translation from model name to entity ID happens earlier in the MSB
 loading pipeline, which we have not yet analyzed.
 
-### Sekiro Online DLL's alternative approach
+The reference DLL's vtable-hook strategy, `NetPlayerMemoryManager`
+enqueue path, and single-player slot gap are documented in
+[`SEKIRO_ONLINE_V205_SESSION_INIT.md`](SEKIRO_ONLINE_V205_SESSION_INIT.md).
 
-The decompiled Sekiro Online DLL (`B40DD9C3...`) does **not** call
-`FUN_140a4c910` directly. Instead, it hooks the game's existing
-**NetPlayerMemoryManager** system:
-
-1. **`FUN_18002eeb0`** (initialization): For a given player slot index,
-   reads the character from the slot table via `FUN_1800472d0`, then:
-   - Dereferences `**(character + 0x2038)` to get the network module's vtable
-   - `VirtualProtect(vtable, 0x60, PAGE_EXECUTE_READWRITE, ...)` 
-   - Replaces `vtable[+0x20]` with `FUN_1800396f0` (the DLL's callback)
-
-2. **`FUN_1800396f0`** (replacement callback): Called by the game per-frame
-   with `(network_module_ptr, &state_buffer)`:
-   - Iterates all character slots via `FUN_1800472d0` (same slot table:
-     WorldChrMan + 0x48, stride 0x38)
-   - Finds the character whose `+0x2038` matches `param_1`
-   - Reads that character's network component via `*(modules[1] + 0x7d8)`
-   - Copies `0xA8` bytes of state into `param_2` via `FUN_180042c50`
-
-3. **`FUN_1800472d0`** (slot reader): Simple indexed access:
-   ```c
-   return *(slot_table_base + index * 0x38);
-   // where slot_table_base = *(WorldChrMan + 0x48)
-   ```
-
-Key insight: offset `0x2038` = `0x1FF8 + 0x40` = module index 8 in the
-character's modules array (offset `0x1FF8`). This is the **network module**.
-The DLL patches an existing character's network module vtable, replacing
-the per-frame state-update callback. The game then renders the character
-using data the DLL provides.
-
-**Limitation**: This approach requires a character slot with a populated
-network module to already exist. In single-player Sekiro, network player
-slots may not be allocated. The DLL relies on the game's own online
-infrastructure to create them.
-
-### Live test — NetPlayerMemoryManager vtable hook (2026-07-14)
+### Live test — NetPlayerMemoryManager vtable hook — 2026-07-14 (Trial 2: network module vtable hook)
 
 A second canary was deployed using the Sekiro Online DLL's
 NetPlayerMemoryManager vtable hook approach
@@ -260,12 +227,13 @@ single-player do **not** have network modules at `+0x2038`.
 
 ### Next steps
 
-- **Path C (recommended)**: Investigate the MSB/character creation pipeline
+- **Trial 3 (recommended → Option A Phase 1)**: Investigate the MSB/character creation pipeline. The active 5-phase plan consuming this evidence lives in [`docs/wiki/spawn.md`](../../docs/wiki/spawn.md) under "Option A — Full Fake-Online 5 phases".
   to find how the game translates `c0000` into a registered runtime entity
   ID and enqueues a spawn request through the dispatch system.
-- **Alternative**: Force the game into an online state so it allocates
-  network player slots, then apply the vtable hook. This may require
-  emulating the network session handshake or patching the player manager.
+- **Alternative (Option B — Frankenstein, 2-3 days)**: Spawn an existing NPC (Hanbei / Emma / Sculptor) and apply a Wolf mesh-swap on its `ChrIns`. Visual-only — does not produce real Wolf animation or inventory. See [`docs/wiki/spawn.md`](../../docs/wiki/spawn.md) §“Option B — Frankenstein fallback”.
+  network player slots artificially, then apply the vtable hook. This is the
+  reference mod's full online-mode approach and is now captured as Option A's
+  Phase 2 (slot allocation via `NetPlayerMemoryManager`).
 
 ## Open questions
 

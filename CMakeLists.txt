@@ -102,9 +102,11 @@ add_library(sekiro_coop SHARED
     mod/game_thread_mailbox.cpp
     mod/mod_runtime.cpp
     mod/sekiro_1_06_character_spawner.cpp
+    mod/sekiro_1_06_dispatch_canary.cpp
     mod/sekiro_1_06_lifecycle_hook.cpp
     mod/sekiro_1_06_local_player_reader.cpp
     mod/sekiro_1_06_net_player_hook.cpp
+    mod/sekiro_1_06_peer_position.cpp
     mod/sekiro_1_06_remote_player_writer.cpp
 )
 target_link_libraries(sekiro_coop PRIVATE coop_core)
@@ -121,9 +123,11 @@ add_library(sekiro_coop_test_runtime SHARED
     mod/game_thread_mailbox.cpp
     mod/mod_runtime.cpp
     mod/sekiro_1_06_character_spawner.cpp
+    mod/sekiro_1_06_dispatch_canary.cpp
     mod/sekiro_1_06_lifecycle_hook.cpp
     mod/sekiro_1_06_local_player_reader.cpp
     mod/sekiro_1_06_net_player_hook.cpp
+    mod/sekiro_1_06_peer_position.cpp
     mod/sekiro_1_06_remote_player_writer.cpp
 )
 target_link_libraries(sekiro_coop_test_runtime PRIVATE coop_core)

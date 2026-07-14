@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <vector>
 
 // IAT hook on PeekMessageW that provides a confirmed game-thread entry point.
 // The detour calls sekiro106_lifecycle_canary() which records the call and
@@ -21,6 +22,13 @@ public:
     [[nodiscard]] static std::uint32_t thread_id() noexcept;
 
     static void record_call() noexcept;
+
+    // Auto-spawn attempt driven by the worker on session-connect transition.
+    // Executes on the game thread via a GameThreadMailbox lambda. Tries each
+    // candidate entity_id through Sekiro106CharacterSpawner; on full miss,
+    // enqueues a type-0x32 dispatch-event injection as a fallback so we
+    // capture a crash-shape (or success) on the next per-frame update.
+    static void attempt_auto_spawn(const std::vector<std::uint32_t>& candidates) noexcept;
 
     Sekiro106LifecycleHook() = delete;
     static inline std::atomic<std::uint64_t> s_call_count{0};

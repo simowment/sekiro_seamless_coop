@@ -14,32 +14,6 @@ The hash-keyed Ghidra project and raw pseudocode remain under the ignored
   while analyzing `0x180043880`, so indirect-call recovery is incomplete.
 - The original PDB and `steam_api64.dll` were unavailable.
 
-## Confirmed runtime model
-
-1. The DLL is a DirectInput 8 proxy. Its process-attach handler disables thread
-   callbacks and starts a worker that loads the system `dinput8.dll`, resolves
-   six exports, and forwards `DirectInput8Create`.
-2. Runtime bootstrap waits for Steam, acquires lobby, identity, legacy
-   networking, SteamNetworkingSockets, and networking-utils interfaces, then
-   starts dedicated runtime, graphics, and network workers.
-3. Gameplay packets follow a SteamNetworkingSockets path:
-   packet producer -> broadcast/send wrapper -> Steam sockets message send.
-   A receive worker polls Steam sockets messages and forwards them to a bounded
-   decode/dispatch path.
-4. A separate raw Winsock client exists for a legacy service. Static evidence
-   does not make it the gameplay transport; treat it as replaceable
-   discovery/control infrastructure until dynamically characterized.
-5. WinHTTP retrieves the upstream `VERSION` and `DATA` resources. A read-only
-   2026-07-12 retrieval found sixteen comma-separated hexadecimal Steam IDs in
-   `DATA`, not executable signatures. There is no evidence that these functions
-   synchronize save data.
-6. Hook installation uses executable-memory protection changes, instruction
-   cache flushes, and thread-context manipulation. Hook state is centralized in
-   a `CHooks`-identified object.
-7. Teardown is not a model to copy: process detach only releases the system
-   proxy DLL, while deeper cleanup suspends workers rather than cooperatively
-   cancelling and joining them.
-
 ## Evidence-bounded private labels
 
 Addresses are module-relative RVAs for this exact binary only.

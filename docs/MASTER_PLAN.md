@@ -358,12 +358,24 @@ hook requires a separate exact-ABI canary before integration.
 Goal:
 Show one stable remote character in a controlled local two-process session.
 
+**Active plan: Option A — Full Fake-Online Spawn** (full architectural
+sketch and 5-phase breakdown live in [`docs/wiki/spawn.md`](../wiki/spawn.md)).
+The Option A approach allocates a real Wolf `c0000` ChrIns by traversing
+the engine's MSB loader and `NetPlayerMemoryManager` enqueue path, then
+hooks the resulting `NetworkModule` vtable to drive transform, animation,
+HP, posture, and inventory from peer state. Option B — the
+Frankenstein fallback (spawn an existing NPC and swap its model/animation
+pointers) — exists as a 2-3 day visual fallback if Option A stalls at
+Phase 1 (the MSB `c0000` entity-ID discovery phase).
+
 Work:
 
 - Locate world, player manager, local character, transforms, animation state,
   vitality, posture, equipment appearance, and map/area identifiers.
 - Discover a safe remote-character construction path. Prefer existing phantom or
-  NPC machinery over manual allocation.
+  NPC machinery over manual allocation. **For Option A this means
+  traversing the dispatch queue + NetPlayerMemoryManager path, not writing
+  raw bytes over an empty `ChrIns` slot.**
 - Assign stable network entity IDs separate from game pointers.
 - Implement spawn, despawn, interpolation, teleport correction, animation
   mapping, equipment appearance, and culling behavior.
@@ -375,6 +387,9 @@ Deliverables:
 - GameAdapter v1.
 - Remote avatar visible and moving in one test area.
 - Transform and animation capture traces.
+- **Option A sub-phases landing from this Phase 4 work — see
+  [`docs/wiki/spawn.md`](../wiki/spawn.md) §“Option A” for the per-phase
+  test loops and AGENTS.md gate-passing rules.**
 
 Gate:
 Thirty-minute traversal test with no leak, invalid animation, pointer reuse bug,
@@ -766,6 +781,13 @@ scenario results, package contents, and documentation.
    implementing any future hook; keep game-memory writes disabled.
 5. Derive remote-avatar contracts only from reproducible Sekiro
    observations; do not fill missing game behavior with mocks.
+6. **Begin Phase 4 Option A sub-phase 1 (MSB `c0000` entity-ID discovery)**
+   — the legacy spawn trials formerly called "Path A / Path B / Path C"
+   in earlier discussions are now archived in
+   [`docs/wiki/spawn.md`](../wiki/spawn.md) "Rejected legacy attempts"
+   under their renamed labels (Trial 1 / Trial 2 / Trial 3) and superseded
+   by Option A. Preserve all earlier notes as evidence; do not
+   re-litigate them.
 
 ## 14. First information needed from the game install
 
