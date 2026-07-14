@@ -39,6 +39,7 @@ void test_deterministic_player_paths() {
     const auto host_later = host.read_local_player();
     CHECK(host_later.sample_time_ms == 1000);
     CHECK(host_later.position != host_start.position);
+    CHECK(host_later == coop::sample_mock_player(coop::SessionRole::host, 1000ms));
 
     host.present_remote_player(client_start);
     CHECK(host.presented_samples() == 1);

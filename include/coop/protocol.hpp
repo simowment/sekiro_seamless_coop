@@ -1,5 +1,7 @@
 #pragma once
 
+#include "coop/delivery.hpp"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -13,7 +15,7 @@
 namespace coop {
 
 inline constexpr std::uint16_t kProtocolMajor = 0;
-inline constexpr std::uint16_t kProtocolMinor = 1;
+inline constexpr std::uint16_t kProtocolMinor = 3;
 inline constexpr std::size_t kHeaderSize = 40;
 inline constexpr std::size_t kMaxDatagramSize = 1200;
 inline constexpr std::size_t kMaxPlayerNameLength = 32;
@@ -22,15 +24,15 @@ inline constexpr std::size_t kMaxRejectMessageLength = 128;
 inline constexpr std::size_t kReconnectTokenSize = 16;
 inline constexpr std::uint64_t kMaxSessionTickMs = 7ULL * 24ULL * 60ULL * 60ULL * 1000ULL;
 
-// No delivery semantics are assigned to header flags yet. Raw UDP cannot
-// truthfully provide the reliable ordered channel required by production.
-inline constexpr std::uint8_t kKnownPacketFlags = 0;
+inline constexpr std::uint8_t kPacketFlagReliableOrdered = 1U << 0U;
+inline constexpr std::uint8_t kKnownPacketFlags = kPacketFlagReliableOrdered;
 
 inline constexpr std::uint64_t kCapabilityPlayerState = 1ULL << 0U;
 inline constexpr std::uint64_t kCapabilityReconnect = 1ULL << 1U;
+inline constexpr std::uint64_t kCapabilityClockSync = 1ULL << 2U;
 inline constexpr std::uint64_t kRequiredCapabilities = kCapabilityPlayerState;
 inline constexpr std::uint64_t kDefaultCapabilities =
-    kCapabilityPlayerState | kCapabilityReconnect;
+    kCapabilityPlayerState | kCapabilityReconnect | kCapabilityClockSync;
 
 using ReconnectToken = std::array<std::byte, kReconnectTokenSize>;
 
@@ -50,7 +52,32 @@ enum class PacketType : std::uint8_t {
     player_state = 10,
     heartbeat = 11,
     goodbye = 12,
+    clock_probe = 20,
+    clock_reply = 21,
 };
+
+constexpr DeliveryClass delivery_class(PacketType type) noexcept {
+    switch (type) {
+        case PacketType::hello:
+        case PacketType::welcome:
+        case PacketType::reject:
+        case PacketType::reconnect:
+        case PacketType::goodbye:
+            return DeliveryClass::reliable_ordered;
+        case PacketType::player_state:
+        case PacketType::heartbeat:
+        case PacketType::clock_probe:
+        case PacketType::clock_reply:
+            return DeliveryClass::unreliable;
+    }
+    return DeliveryClass::unknown;
+}
+
+constexpr std::uint8_t packet_flags(PacketType type) noexcept {
+    return delivery_class(type) == DeliveryClass::reliable_ordered
+               ? kPacketFlagReliableOrdered
+               : std::uint8_t{0};
+}
 
 enum class RejectReason : std::uint8_t {
     incompatible_build = 1,
@@ -113,8 +140,19 @@ struct Goodbye {
     bool operator==(const Goodbye&) const = default;
 };
 
-using PacketPayload =
-    std::variant<Hello, Welcome, Reject, Reconnect, PlayerState, Heartbeat, Goodbye>;
+struct ClockProbe {
+    bool operator==(const ClockProbe&) const = default;
+};
+
+struct ClockReply {
+    std::uint64_t originate_tick{};
+    std::uint64_t receive_tick{};
+
+    bool operator==(const ClockReply&) const = default;
+};
+
+using PacketPayload = std::variant<Hello, Welcome, Reject, Reconnect, PlayerState, Heartbeat,
+                                   Goodbye, ClockProbe, ClockReply>;
 
 struct Packet {
     std::uint16_t protocol_minor{kProtocolMinor};

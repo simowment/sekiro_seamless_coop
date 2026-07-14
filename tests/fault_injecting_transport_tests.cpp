@@ -1,3 +1,4 @@
+#include "coop/delivery.hpp"
 #include "coop/fault_injecting_transport.hpp"
 #include "coop/loopback_transport.hpp"
 #include "test_support.hpp"
@@ -38,6 +39,66 @@ std::vector<std::byte> bytes(std::initializer_list<unsigned int> values) {
     return result;
 }
 
+class LifecycleProbeTransport final : public coop::ITransport {
+public:
+    explicit LifecycleProbeTransport(std::shared_ptr<coop::LoopbackNetwork> network)
+        : inner_(std::move(network)) {}
+
+    bool open(std::uint16_t local_port, std::string& error) override {
+        return inner_.open(local_port, error);
+    }
+    void close() noexcept override { inner_.close(); }
+    bool send_to(const coop::Endpoint& endpoint, coop::DeliveryClass delivery,
+                 std::span<const std::byte> payload, std::string& error) override {
+        return inner_.send_to(endpoint, delivery, payload, error);
+    }
+    std::optional<coop::Datagram> receive(std::string& error) override {
+        return inner_.receive(error);
+    }
+    bool canonicalize(const coop::Endpoint& endpoint, coop::Endpoint& canonical,
+                      std::string& error) override {
+        return inner_.canonicalize(endpoint, canonical, error);
+    }
+    bool flush(std::chrono::milliseconds timeout, std::string& error) noexcept override {
+        flush_timeout_ = timeout;
+        error = flush_error_;
+        return flush_result_;
+    }
+    void disconnect_peer() noexcept override { ++disconnects_; }
+    bool take_peer_disconnect() noexcept override {
+        ++disconnect_checks_;
+        return std::exchange(disconnect_pending_, false);
+    }
+    [[nodiscard]] bool is_open() const noexcept override { return inner_.is_open(); }
+    [[nodiscard]] std::uint16_t local_port() const noexcept override {
+        return inner_.local_port();
+    }
+    [[nodiscard]] bool supports(coop::DeliveryClass delivery) const noexcept override {
+        return inner_.supports(delivery);
+    }
+    [[nodiscard]] std::chrono::milliseconds flush_timeout() const noexcept {
+        return flush_timeout_;
+    }
+    [[nodiscard]] std::uint64_t disconnects() const noexcept { return disconnects_; }
+    [[nodiscard]] std::uint64_t disconnect_checks() const noexcept {
+        return disconnect_checks_;
+    }
+    void fail_flush(std::string error) {
+        flush_result_ = false;
+        flush_error_ = std::move(error);
+    }
+    void signal_peer_disconnect() noexcept { disconnect_pending_ = true; }
+
+private:
+    coop::LoopbackTransport inner_;
+    std::chrono::milliseconds flush_timeout_{};
+    std::string flush_error_;
+    std::uint64_t disconnects_{};
+    std::uint64_t disconnect_checks_{};
+    bool flush_result_{true};
+    bool disconnect_pending_{};
+};
+
 class Harness {
 public:
     explicit Harness(coop::FaultInjectionConfig config)
@@ -51,9 +112,11 @@ public:
         if (!receiver_.open(42'001, error)) throw std::runtime_error(error);
     }
 
-    bool send(std::span<const std::byte> payload) {
+    bool send(std::span<const std::byte> payload,
+              coop::DeliveryClass delivery = coop::DeliveryClass::unreliable) {
         std::string error;
-        const bool result = impaired_.send_to({"loopback", receiver_.local_port()}, payload, error);
+        const bool result = impaired_.send_to({"loopback", receiver_.local_port()}, delivery,
+                                              payload, error);
         CHECK(result);
         CHECK(error.empty());
         return result;
@@ -108,6 +171,36 @@ bool rejects(coop::FaultInjectionConfig config) {
         return true;
     }
     return false;
+}
+
+void test_lifecycle_hooks_are_forwarded() {
+    auto network = std::make_shared<coop::LoopbackNetwork>();
+    auto clock = std::make_shared<coop::test::ManualClockState>();
+    auto probe = std::make_unique<LifecycleProbeTransport>(network);
+    auto* observed = probe.get();
+    coop::FaultInjectionConfig config;
+    config.fixed_latency = 1s;
+    coop::FaultInjectingTransport transport(
+        std::move(probe), std::make_unique<coop::test::ManualClock>(clock), config);
+
+    std::string error;
+    CHECK(transport.open(41'999, error));
+    CHECK(transport.send_to({"loopback", 42'000}, coop::DeliveryClass::unreliable,
+                            bytes({1, 2, 3}), error));
+    CHECK(transport.queued_datagrams() == 1);
+    observed->fail_flush("probe flush failed");
+    CHECK(!transport.flush(37ms, error));
+    CHECK(observed->flush_timeout() == 37ms);
+    CHECK(error == "probe flush failed");
+    transport.disconnect_peer();
+    CHECK(observed->disconnects() == 1);
+    CHECK(transport.queued_datagrams() == 0);
+    CHECK(transport.is_open());
+    CHECK(!transport.take_peer_disconnect());
+    observed->signal_peer_disconnect();
+    CHECK(transport.take_peer_disconnect());
+    CHECK(!transport.take_peer_disconnect());
+    CHECK(observed->disconnect_checks() == 3);
 }
 
 void test_configuration_validation() {
@@ -188,7 +281,10 @@ void test_fixed_latency_delivery() {
     harness.pump();
     const auto delivered = harness.receive();
     CHECK(delivered.has_value());
-    if (delivered) CHECK(delivered->bytes == payload);
+    if (delivered) {
+        CHECK(delivered->bytes == payload);
+        CHECK(delivered->delivery == coop::DeliveryClass::unreliable);
+    }
     CHECK(harness.impaired().queued_datagrams() == 0);
     CHECK(harness.impaired().stats().delivered_datagrams == 1);
 }
@@ -239,6 +335,35 @@ void test_drop_duplication_and_corruption() {
         CHECK(changed_bits != 0 && (changed_bits & (changed_bits - 1U)) == 0);
     }
     CHECK(corrupt.impaired().stats().corrupted_datagrams == 1);
+}
+
+void test_reliable_delivery_bypasses_impairment() {
+    coop::FaultInjectionConfig config;
+    config.loss_probability = 1.0;
+    config.duplication_probability = 1.0;
+    config.corruption_probability = 1.0;
+    config.reordering_probability = 1.0;
+    config.fixed_latency = 100ms;
+    config.jitter = 100ms;
+    config.reordering_delay = 100ms;
+    Harness harness(config);
+    const auto payload = bytes({90, 91, 92});
+
+    CHECK(harness.impaired().supports(coop::DeliveryClass::reliable_ordered));
+    CHECK(harness.impaired().supports(coop::DeliveryClass::unreliable));
+    CHECK(!harness.impaired().supports(coop::DeliveryClass::unknown));
+    CHECK(harness.send(payload, coop::DeliveryClass::reliable_ordered));
+    CHECK(harness.impaired().queued_datagrams() == 0);
+    const auto delivered = harness.receive();
+    CHECK(delivered.has_value());
+    if (delivered) {
+        CHECK(delivered->bytes == payload);
+        CHECK(delivered->delivery == coop::DeliveryClass::reliable_ordered);
+    }
+    CHECK(harness.impaired().stats().dropped_datagrams == 0);
+    CHECK(harness.impaired().stats().duplicated_datagrams == 0);
+    CHECK(harness.impaired().stats().corrupted_datagrams == 0);
+    CHECK(harness.impaired().stats().reordered_datagrams == 0);
 }
 
 void test_reordering() {
@@ -400,8 +525,10 @@ void test_mixed_faults_repeat_with_same_seed() {
 
 int main() {
     test_configuration_validation();
+    test_lifecycle_hooks_are_forwarded();
     test_fixed_latency_delivery();
     test_drop_duplication_and_corruption();
+    test_reliable_delivery_bypasses_impairment();
     test_reordering();
     test_seeded_jitter_is_deterministic();
     test_queue_bound_drops_excess();

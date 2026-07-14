@@ -155,9 +155,14 @@ void UdpSocket::close() noexcept {
     }
 }
 
-bool UdpSocket::send_to(const Endpoint& endpoint, std::span<const std::byte> bytes, std::string& error) {
+bool UdpSocket::send_to(const Endpoint& endpoint, DeliveryClass delivery,
+                        std::span<const std::byte> bytes, std::string& error) {
     if (!is_open()) {
         error = "socket is not open";
+        return false;
+    }
+    if (delivery != DeliveryClass::unreliable) {
+        error = "raw UDP supports only unreliable delivery";
         return false;
     }
     if (bytes.size() > kMaxDatagramSize) {
@@ -207,6 +212,7 @@ std::optional<Datagram> UdpSocket::receive(std::string& error) {
 
     Datagram datagram;
     datagram.sender = {.address = address_text.data(), .port = ntohs(sender.sin_port)};
+    datagram.delivery = DeliveryClass::unknown;
     datagram.bytes.assign(buffer.begin(), buffer.begin() + received);
     return datagram;
 }

@@ -35,6 +35,8 @@ struct SoakSummary {
     std::uint64_t client_malformed{};
     std::uint64_t host_reconnects{};
     std::uint64_t client_reconnects{};
+    std::uint64_t host_delivery_downgrades{};
+    std::uint64_t client_delivery_downgrades{};
     coop::FaultInjectionStats host_faults;
     coop::FaultInjectionStats client_faults;
     std::size_t maximum_host_queue{};
@@ -69,6 +71,7 @@ coop::SessionConfig session_config(coop::SessionRole role) {
     config.heartbeat_interval = 500ms;
     config.peer_timeout = 3000ms;
     config.reconnect_grace = 5000ms;
+    config.require_reliable_transport = true;
     return config;
 }
 
@@ -151,6 +154,8 @@ SoakSummary run_soak() {
     summary.client_malformed = client.stats().malformed_packets;
     summary.host_reconnects = host.stats().reconnects;
     summary.client_reconnects = client.stats().reconnects;
+    summary.host_delivery_downgrades = host.stats().delivery_downgrades;
+    summary.client_delivery_downgrades = client.stats().delivery_downgrades;
     summary.host_faults = host_fault_view->stats();
     summary.client_faults = client_fault_view->stats();
     summary.maximum_host_queue = maximum_host_queue;
@@ -180,6 +185,8 @@ void test_thirty_minute_fault_soak() {
     CHECK(first.client_samples > 30'000);
     CHECK(first.host_malformed == 0);
     CHECK(first.client_malformed == 0);
+    CHECK(first.host_delivery_downgrades == 0);
+    CHECK(first.client_delivery_downgrades == 0);
     CHECK(first.host_snapshot_age_ms < 1000);
     CHECK(first.client_snapshot_age_ms < 1000);
     CHECK(first.maximum_host_queue <= 512);

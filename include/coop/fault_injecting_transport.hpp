@@ -43,10 +43,12 @@ struct FaultInjectionStats {
     bool operator==(const FaultInjectionStats&) const = default;
 };
 
-// Faults are applied to outbound datagrams. Delayed traffic is released whenever
-// send_to() or receive() is called, which keeps the simulator deterministic and
-// free of worker threads. Payloads are copied before corruption and are never
-// included in diagnostics.
+// Faults are applied only to unreliable outbound datagrams. Reliable
+// traffic is forwarded immediately so this decorator cannot violate the
+// reliable-ordered contract. Delayed traffic is released whenever send_to() or
+// receive() is called, which keeps the simulator deterministic and free of
+// worker threads. Payloads are copied before corruption and are never included
+// in diagnostics.
 class FaultInjectingTransport final : public ITransport {
 public:
     FaultInjectingTransport(std::unique_ptr<ITransport> inner, std::unique_ptr<IClock> clock,
@@ -58,14 +60,19 @@ public:
 
     bool open(std::uint16_t local_port, std::string& error) override;
     void close() noexcept override;
-    bool send_to(const Endpoint& endpoint, std::span<const std::byte> bytes,
+    bool send_to(const Endpoint& endpoint, DeliveryClass delivery,
+                 std::span<const std::byte> bytes,
                  std::string& error) override;
     std::optional<Datagram> receive(std::string& error) override;
     bool canonicalize(const Endpoint& endpoint, Endpoint& canonical,
                       std::string& error) override;
+    bool flush(std::chrono::milliseconds timeout, std::string& error) noexcept override;
+    void disconnect_peer() noexcept override;
+    bool take_peer_disconnect() noexcept override;
 
     [[nodiscard]] bool is_open() const noexcept override;
     [[nodiscard]] std::uint16_t local_port() const noexcept override;
+    [[nodiscard]] bool supports(DeliveryClass delivery) const noexcept override;
     [[nodiscard]] std::size_t queued_datagrams() const noexcept { return queue_.size(); }
     [[nodiscard]] const FaultInjectionStats& stats() const noexcept { return stats_; }
     [[nodiscard]] const FaultInjectionConfig& config() const noexcept { return config_; }
@@ -73,6 +80,7 @@ public:
 private:
     struct ScheduledDatagram {
         Endpoint endpoint;
+        DeliveryClass delivery{DeliveryClass::unknown};
         std::vector<std::byte> bytes;
         IClock::TimePoint delivery_time;
         std::uint64_t order{};

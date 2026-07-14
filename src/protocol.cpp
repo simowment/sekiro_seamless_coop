@@ -175,6 +175,11 @@ void validate_payload_for_encoding(const PacketPayload& payload) {
                 }
             } else if constexpr (std::is_same_v<T, PlayerState>) {
                 if (!valid_state(value)) throw std::invalid_argument("player state is outside protocol ranges");
+            } else if constexpr (std::is_same_v<T, ClockReply>) {
+                if (value.originate_tick > kMaxSessionTickMs ||
+                    value.receive_tick > kMaxSessionTickMs) {
+                    throw std::invalid_argument("clock reply tick is outside protocol range");
+                }
             }
         },
         payload);
@@ -197,6 +202,8 @@ PacketType packet_type(const PacketPayload& payload) {
     if (std::holds_alternative<Reconnect>(payload)) return PacketType::reconnect;
     if (std::holds_alternative<PlayerState>(payload)) return PacketType::player_state;
     if (std::holds_alternative<Heartbeat>(payload)) return PacketType::heartbeat;
+    if (std::holds_alternative<ClockProbe>(payload)) return PacketType::clock_probe;
+    if (std::holds_alternative<ClockReply>(payload)) return PacketType::clock_reply;
     return PacketType::goodbye;
 }
 
@@ -206,6 +213,13 @@ std::vector<std::byte> encode_packet(const Packet& packet) {
     }
     if ((packet.flags & static_cast<std::uint8_t>(~kKnownPacketFlags)) != 0) {
         throw std::invalid_argument("packet contains unknown flags");
+    }
+    if (packet.tick > kMaxSessionTickMs) {
+        throw std::invalid_argument("packet tick exceeds the session limit");
+    }
+    const PacketType type = packet_type(packet.payload);
+    if (packet.flags != packet_flags(type)) {
+        throw std::invalid_argument("packet flags do not match its delivery class");
     }
     validate_payload_for_encoding(packet.payload);
 
@@ -244,6 +258,11 @@ std::vector<std::byte> encode_packet(const Packet& packet) {
                 // Liveness uses the sender-relative tick in the fixed header.
             } else if constexpr (std::is_same_v<T, Goodbye>) {
                 payload_writer.u8(payload.reason);
+            } else if constexpr (std::is_same_v<T, ClockProbe>) {
+                // Zero-payload probe.
+            } else if constexpr (std::is_same_v<T, ClockReply>) {
+                payload_writer.u64(payload.originate_tick);
+                payload_writer.u64(payload.receive_tick);
             }
         },
         packet.payload);
@@ -261,7 +280,7 @@ std::vector<std::byte> encode_packet(const Packet& packet) {
     writer.u8('P');
     writer.u16(kProtocolMajor);
     writer.u16(packet.protocol_minor);
-    writer.u8(static_cast<std::uint8_t>(packet_type(packet.payload)));
+    writer.u8(static_cast<std::uint8_t>(type));
     writer.u8(packet.flags);
     writer.u16(static_cast<std::uint16_t>(kHeaderSize));
     writer.u16(static_cast<std::uint16_t>(payload_bytes.size()));
@@ -309,7 +328,13 @@ DecodeResult decode_packet(std::span<const std::byte> bytes) {
     }
     if (payload_size != reader.remaining()) return failure("payload length does not match datagram");
 
-    switch (static_cast<PacketType>(raw_type)) {
+    const auto type = static_cast<PacketType>(raw_type);
+    if (delivery_class(type) == DeliveryClass::unknown) return failure("unknown packet type");
+    if (packet.flags != packet_flags(type)) {
+        return failure("packet flags do not match its delivery class");
+    }
+
+    switch (type) {
         case PacketType::hello: {
             Hello payload;
             std::uint8_t name_length{};
@@ -398,8 +423,24 @@ DecodeResult decode_packet(std::span<const std::byte> bytes) {
             packet.payload = payload;
             break;
         }
-        default:
-            return failure("unknown packet type");
+        case PacketType::clock_probe: {
+            ClockProbe payload;
+            packet.payload = payload;
+            break;
+        }
+        case PacketType::clock_reply: {
+            ClockReply payload;
+            if (!reader.u64(payload.originate_tick) || !reader.u64(payload.receive_tick)) {
+                return failure("truncated clock reply packet");
+            }
+            if (payload.originate_tick > kMaxSessionTickMs ||
+                payload.receive_tick > kMaxSessionTickMs) {
+                return failure("clock reply tick is outside protocol range");
+            }
+            packet.payload = payload;
+            break;
+        }
+        default: return failure("unknown packet type");
     }
 
     if (reader.remaining() != 0) return failure("packet has trailing payload bytes");

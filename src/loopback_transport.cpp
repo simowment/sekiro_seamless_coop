@@ -73,10 +73,15 @@ void LoopbackTransport::close() noexcept {
     }
 }
 
-bool LoopbackTransport::send_to(const Endpoint& endpoint, std::span<const std::byte> bytes,
-                                std::string& error) {
+bool LoopbackTransport::send_to(const Endpoint& endpoint, DeliveryClass delivery,
+                                std::span<const std::byte> bytes, std::string& error) {
+    error.clear();
     if (!is_open()) {
         error = "loopback transport is not open";
+        return false;
+    }
+    if (!is_send_delivery_class(delivery)) {
+        error = "loopback send requires a known delivery class";
         return false;
     }
     if (bytes.size() > kMaxDatagramSize) {
@@ -92,16 +97,26 @@ bool LoopbackTransport::send_to(const Endpoint& endpoint, std::span<const std::b
     auto& implementation = *network_->impl_;
     std::lock_guard lock(implementation.mutex);
     const auto target = implementation.peers.find(endpoint.port);
-    if (target != implementation.peers.end()) {
-        if (target->second->inbox_.size() >= kMaxLoopbackQueuedDatagrams) {
-            ++target->second->dropped_datagrams_;
-            return true;
+    if (target == implementation.peers.end()) {
+        if (delivery == DeliveryClass::reliable_ordered) {
+            error = "loopback reliable target is not available";
+            return false;
         }
-        Datagram datagram;
-        datagram.sender = {.address = "loopback", .port = local_port_};
-        datagram.bytes.assign(bytes.begin(), bytes.end());
-        target->second->inbox_.push_back(std::move(datagram));
+        return true;
     }
+    if (target->second->inbox_.size() >= kMaxLoopbackQueuedDatagrams) {
+        if (delivery == DeliveryClass::reliable_ordered) {
+            error = "loopback reliable receive queue is full";
+            return false;
+        }
+        ++target->second->dropped_datagrams_;
+        return true;
+    }
+    Datagram datagram;
+    datagram.sender = {.address = "loopback", .port = local_port_};
+    datagram.delivery = delivery;
+    datagram.bytes.assign(bytes.begin(), bytes.end());
+    target->second->inbox_.push_back(std::move(datagram));
     return true;
 }
 

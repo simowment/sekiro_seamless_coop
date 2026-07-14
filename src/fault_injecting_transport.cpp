@@ -59,11 +59,15 @@ void FaultInjectingTransport::close() noexcept {
     inner_->close();
 }
 
-bool FaultInjectingTransport::send_to(const Endpoint& endpoint, std::span<const std::byte> bytes,
-                                      std::string& error) {
+bool FaultInjectingTransport::send_to(const Endpoint& endpoint, DeliveryClass delivery,
+                                      std::span<const std::byte> bytes, std::string& error) {
     error.clear();
     if (!is_open()) {
         error = "fault injection transport is not open";
+        return false;
+    }
+    if (!is_send_delivery_class(delivery)) {
+        error = "fault injection send requires a known delivery class";
         return false;
     }
     if (bytes.size() > kMaxDatagramSize) {
@@ -73,6 +77,15 @@ bool FaultInjectingTransport::send_to(const Endpoint& endpoint, std::span<const 
     if (!flush_due(error)) return false;
 
     ++stats_.submitted_datagrams;
+    if (delivery == DeliveryClass::reliable_ordered) {
+        if (!inner_->send_to(endpoint, delivery, bytes, error)) {
+            ++stats_.delivery_failures;
+            return false;
+        }
+        ++stats_.delivered_datagrams;
+        return true;
+    }
+
     if (chance(config_.loss_probability)) {
         ++stats_.dropped_datagrams;
         return true;
@@ -89,6 +102,7 @@ bool FaultInjectingTransport::send_to(const Endpoint& endpoint, std::span<const 
 
         ScheduledDatagram scheduled;
         scheduled.endpoint = endpoint;
+        scheduled.delivery = delivery;
         scheduled.bytes.assign(bytes.begin(), bytes.end());
         scheduled.order = next_order_++;
         if (copy != 0) ++stats_.duplicated_datagrams;
@@ -118,9 +132,28 @@ bool FaultInjectingTransport::canonicalize(const Endpoint& endpoint, Endpoint& c
     return inner_->canonicalize(endpoint, canonical, error);
 }
 
+bool FaultInjectingTransport::flush(std::chrono::milliseconds timeout,
+                                    std::string& error) noexcept {
+    return inner_->flush(timeout, error);
+}
+
+void FaultInjectingTransport::disconnect_peer() noexcept {
+    queue_.clear();
+    pending_reorder_anchor_.reset();
+    inner_->disconnect_peer();
+}
+
+bool FaultInjectingTransport::take_peer_disconnect() noexcept {
+    return inner_->take_peer_disconnect();
+}
+
 bool FaultInjectingTransport::is_open() const noexcept { return inner_->is_open(); }
 
 std::uint16_t FaultInjectingTransport::local_port() const noexcept { return inner_->local_port(); }
+
+bool FaultInjectingTransport::supports(DeliveryClass delivery) const noexcept {
+    return inner_->supports(delivery);
+}
 
 void FaultInjectingTransport::validate_config(const FaultInjectionConfig& config) {
     validate_probability(config.loss_probability, "loss probability");
@@ -160,7 +193,7 @@ bool FaultInjectingTransport::flush_due(std::string& error) {
         ScheduledDatagram scheduled = std::move(*next);
         queue_.erase(next);
         if (pending_reorder_anchor_ == scheduled.order) pending_reorder_anchor_.reset();
-        if (!inner_->send_to(scheduled.endpoint, scheduled.bytes, error)) {
+        if (!inner_->send_to(scheduled.endpoint, scheduled.delivery, scheduled.bytes, error)) {
             ++stats_.delivery_failures;
             return false;
         }

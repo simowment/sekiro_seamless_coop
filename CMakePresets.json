@@ -26,6 +26,51 @@
       "architecture": "x64",
       "binaryDir": "${sourceDir}/build/msvc-x64-debug",
       "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+        "VCPKG_TARGET_TRIPLET": "x64-windows-static-md",
+        "COOP_WARNINGS_AS_ERRORS": true
+      }
+    },
+    {
+      "name": "msvc-x64-gns-debug",
+      "displayName": "MSVC x64 Debug with GameNetworkingSockets",
+      "description": "Windows direct-IP transport build using the pinned vcpkg manifest",
+      "generator": "Visual Studio 17 2022",
+      "architecture": "x64",
+      "binaryDir": "${sourceDir}/build/msvc-x64-gns-debug",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+        "VCPKG_TARGET_TRIPLET": "x64-windows",
+        "VCPKG_MANIFEST_FEATURES": "gns",
+        "COOP_ENABLE_GNS": true,
+        "COOP_WARNINGS_AS_ERRORS": true
+      }
+    },
+    {
+      "name": "msvc-x64-release",
+      "displayName": "MSVC x64 Release",
+      "description": "Release build with Visual Studio 2022, warnings as errors, GNS disabled",
+      "generator": "Visual Studio 17 2022",
+      "architecture": "x64",
+      "binaryDir": "${sourceDir}/build/msvc-x64-release",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+        "VCPKG_TARGET_TRIPLET": "x64-windows-static-md",
+        "COOP_WARNINGS_AS_ERRORS": true
+      }
+    },
+    {
+      "name": "msvc-x64-gns-release",
+      "displayName": "MSVC x64 Release with GameNetworkingSockets",
+      "description": "Windows direct-IP transport build using the pinned vcpkg manifest in Release",
+      "generator": "Visual Studio 17 2022",
+      "architecture": "x64",
+      "binaryDir": "${sourceDir}/build/msvc-x64-gns-release",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+        "VCPKG_TARGET_TRIPLET": "x64-windows",
+        "VCPKG_MANIFEST_FEATURES": "gns",
+        "COOP_ENABLE_GNS": true,
         "COOP_WARNINGS_AS_ERRORS": true
       }
     }
@@ -39,6 +84,21 @@
       "name": "msvc-x64-debug",
       "configurePreset": "msvc-x64-debug",
       "configuration": "Debug"
+    },
+    {
+      "name": "msvc-x64-gns-debug",
+      "configurePreset": "msvc-x64-gns-debug",
+      "configuration": "Debug"
+    },
+    {
+      "name": "msvc-x64-release",
+      "configurePreset": "msvc-x64-release",
+      "configuration": "Release"
+    },
+    {
+      "name": "msvc-x64-gns-release",
+      "configurePreset": "msvc-x64-gns-release",
+      "configuration": "Release"
     }
   ],
   "testPresets": [
@@ -56,6 +116,39 @@
       "name": "msvc-x64-debug",
       "configurePreset": "msvc-x64-debug",
       "configuration": "Debug",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "msvc-x64-gns-debug",
+      "configurePreset": "msvc-x64-gns-debug",
+      "configuration": "Debug",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "msvc-x64-release",
+      "configurePreset": "msvc-x64-release",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "msvc-x64-gns-release",
+      "configurePreset": "msvc-x64-gns-release",
+      "configuration": "Release",
       "output": {
         "outputOnFailure": true
       },

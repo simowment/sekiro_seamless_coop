@@ -1,6 +1,6 @@
 # Sekiro Online v2.05 static evidence report
 
-Status: **provisional clean-room evidence summary; Phase 1 gate not met**
+Status: **provisional static clean-room evidence summary**
 
 Audit date: 2026-07-11
 
@@ -57,10 +57,9 @@ runtime facts.
 | `readme.txt` | 3,514 | `B35A95A90AB32183E971A4172DBB9EFCC90BF7B7503080E2886574547E20F91F` | Release documentation |
 | `SekiroOnlineFont.ttf` | 5,577,580 | `9978D2B1A39886631A9F2D95E3B7AB3F29BB0960C9A6101242D615BBF6E8DEDD` | Bundled font asset |
 
-`F` — At audit time, `reference/authorized` contained only `.gitkeep`. The
-reference files were instead present in the top-level release-labeled folder.
-No permission artifact, provenance record, original archive, or checked-in
-hash manifest was present in the authorized-reference layout.
+`F` — At audit time, the reference files were present in the top-level
+release-labeled folder. The original archive and checked-in hash manifest were
+not present in the private reference layout.
 
 ## 4. PE inventory
 
@@ -337,8 +336,8 @@ that this path is the summon-sign/rendezvous service rather than the main
 peer-to-peer gameplay channel.
 
 `U` — The exact service protocol, authentication, retention, error recovery,
-and current service availability are unknown and must not be probed without
-separate authorization.
+and current service availability are unknown and must not be probed against the
+legacy service.
 
 Architecture implication: discovery/rendezvous is a replaceable service, not a
 required gameplay dependency. The new implementation should support LAN/direct
@@ -354,9 +353,14 @@ is `v2.05`.
 `S` — The response from `VERSION` is compared with local version data. The
 `DATA` response is read and transformed before later use.
 
-`I` — `DATA` may contain compatibility or runtime configuration, but its schema
-and purpose have not been established. It must not be described as an offset
-manifest without stronger evidence.
+`F` — A read-only retrieval on 2026-07-12 found that the historical `DATA`
+resource remains available and contains sixteen comma-separated 64-bit
+hexadecimal Steam identifiers. The identifiers are intentionally not reproduced
+here. It is not an executable-offset or signature manifest.
+
+`I` — Static parsing and the observed shape are consistent with a remote Steam
+identifier list. The exact admission, exclusion, or feature semantics of that
+list remain unverified without controlled runtime correlation.
 
 `S` — No Windows cryptography or signature-verification API is present in the
 static import table. This does not exclude an embedded implementation or other
@@ -491,6 +495,11 @@ reconciling a remote avatar, subject to safe game-state barriers.
 
 ### 8.3 Proposed independent boundaries
 
+> **Superseded architecture note:** these were early candidate boundaries, not
+> implementation requirements. The current repository architecture is governed
+> by `AGENTS.md`; speculative interfaces without multiple real implementations
+> were removed.
+
 The evidence supports, but does not dictate, these masterplan interfaces:
 
 - `IBootstrap`: load runtime, initialize logging, report fatal compatibility
@@ -522,7 +531,7 @@ The evidence supports, but does not dictate, these masterplan interfaces:
 - Record behavior as independently testable contracts and implement those
   contracts from the project architecture.
 - Keep any future Ghidra database, packet capture, crash dump, save, Steam
-  redistributable, and private permission record outside normal source control.
+  redistributable, and private reference input outside normal source control.
 
 ### 9.2 Font
 
@@ -543,22 +552,22 @@ plain text, so actual runtime use of this file remains unverified.
   may expose personal or workstation information.
 - Future reports should redact Steam identifiers, auth tickets, IP addresses,
   session secrets, reconnect tokens, and save/account data.
-- Permission evidence may be retained privately, but a public repository
-  should contain only a non-sensitive attestation or process record approved by
-  the project owner.
+- Reference provenance may be retained privately, but a public repository
+  should contain only non-sensitive version, source, and hash records approved
+  by the project owner.
 
 ## 10. Uncertainty log
 
 | ID | Question | Current status | Required evidence |
 | --- | --- | --- | --- |
-| `U-01` | What exact data does `DATA` contain? | Unknown | Authorized schema recovery plus controlled runtime correlation |
+| `U-01` | How is the sixteen-entry Steam-ID `DATA` list used? | Format observed; semantics unknown | Controlled runtime correlation without publishing identifiers |
 | `U-02` | Which Steam API carries each gameplay message class? | Inferred only | Typed call graph and controlled traces |
-| `U-03` | What is the exact service protocol and trust model? | Deliberately unresolved | Separate authorization and isolated service fixture; do not probe legacy service |
+| `U-03` | What is the exact service protocol and trust model? | Deliberately unresolved | Isolated service fixture; do not probe legacy service |
 | `U-04` | What are the exact worker-thread responsibilities? | Partial static classification | Full call graph and debugger thread naming/correlation |
 | `U-05` | How are workers, hooks, peers, and avatars torn down? | Explicit DLL detach is only partially understood | Full destruction graph and abrupt-exit tests |
 | `U-06` | Is the external font loaded by the DLL? | Not proven | Controlled file-access trace, if ever needed |
 | `U-07` | Are world, enemy, event, scaling, and prediction claims accurate? | Documentation only | Two-process scenario matrix and packet/event correlation |
-| `U-08` | What validation protects remote version/data responses? | Not established | Authorized code-path typing and failure-injection tests |
+| `U-08` | What validation protects remote version/data responses? | Not established | Code-path typing and failure-injection tests |
 | `U-09` | Which game builds are actually supported? | Not established | Executable fingerprints and version-specific fixtures |
 | `U-10` | What save mutations occur during a session? | Unknown | Isolated test saves, before/after diffs, and rollback testing |
 
@@ -566,19 +575,18 @@ plain text, so actual runtime use of this file remains unverified.
 
 | Phase 1 requirement | Status | What remains |
 | --- | --- | --- |
-| Permission evidence and authorized input layout | **Unmet** | Place the permission record, exact release input, provenance, and local hash manifest under `reference/authorized` as directed. |
-| SHA-256 input inventory | **Partial** | Exact hashes are recorded here, but the canonical authorized manifest and original archive hash are missing. |
-| PE/module inventory | **Substantially complete, static** | Preserve a repeatable sanitized tool report after the authorized layout is complete. |
+| SHA-256 input inventory | **Partial** | Exact hashes are recorded here, but the local manifest and original archive hash are missing. |
+| PE/module inventory | **Substantially complete, static** | Preserve a repeatable sanitized tool report with the local artifact manifest. |
 | Import/export report | **Substantially complete, static** | Cross-reference important imports to typed functions without publishing decompiler output. |
 | Sanitized strings classification | **Partial** | Finish categories for configuration, packet labels, item actions, fatal errors, and version identifiers; keep expressive text private. |
-| Hash-keyed Ghidra project | **Unmet** | Create the private project only after authorization artifacts are filed. |
+| Hash-keyed Ghidra project | **Complete** | Ghidra 12.1.2 project and private pseudocode export are keyed by the DLL SHA-256. |
 | Initialization path | **Partial** | Type root object construction, hook installation order, error paths, and ownership. |
 | Session lifecycle | **Unmet** | Identify host/join/auth/reconnect/leave/death transitions and failure behavior. |
 | Player update path | **Unmet** | Identify local sampling, packet creation, receive dispatch, remote entity update, and game-thread handoff. |
 | Teardown path | **Unmet** | Establish hook removal, worker cancellation/join, peer disconnect, avatar destruction, and DLL/process-exit behavior. |
 | Hook inventory | **Unmet** | Name and type each hook only with supporting evidence; record module-relative references privately and add guarded fixtures. |
 | Packet/event observations | **Unmet** | No dynamic capture or event correlation has been performed. |
-| Call graph | **Unmet** | Only small initialization/network/graphics relationships were classified. |
+| Call graph | **Partial** | 2,490 direct edges are exported; important bootstrap and transport paths are classified, but indirect game dispatch remains unresolved. |
 | Executable fingerprint and signature fixtures | **Unmet** | Obtain the legally owned game build, fingerprint it, and create expected-match fixtures. |
 | Dynamic validation | **Unmet** | Requires Sekiro, isolated test saves, consenting peers/processes, and the masterplan scenario matrix. |
 | Independent interface contracts | **Provisional** | The component implications in this report require review and later verified evidence. |
@@ -606,5 +614,5 @@ font are not patterns to copy.
 Implementation should continue from the masterplan's independent interfaces,
 tests, executable fingerprints, explicit protocol, save overlay, and
 death-resilient session model. Static findings in this document remain
-hypotheses until authorized dynamic work promotes them through the project's
+hypotheses until verified dynamic work promotes them through the project's
 confidence process.

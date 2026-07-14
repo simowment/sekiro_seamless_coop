@@ -1,3 +1,4 @@
+#include "coop/delivery.hpp"
 #include "coop/protocol.hpp"
 
 #include <array>
@@ -32,6 +33,7 @@ coop::Packet packet_with(coop::PacketPayload payload, std::uint32_t sequence = 1
     packet.sequence = sequence;
     packet.tick = 123456;
     packet.payload = std::move(payload);
+    packet.flags = coop::packet_flags(coop::packet_type(packet.payload));
     return packet;
 }
 
@@ -49,6 +51,13 @@ void round_trip(const coop::Packet& expected) {
     const auto decoded = coop::decode_packet(bytes);
     CHECK(decoded);
     if (decoded) CHECK(*decoded.packet == expected);
+}
+
+void test_clock_round_trips() {
+    round_trip(packet_with(coop::ClockProbe{}, 100));
+    round_trip(packet_with(coop::ClockReply{123456, 234567}, 101));
+    round_trip(packet_with(coop::ClockReply{0, 0}, 102));
+    round_trip(packet_with(coop::ClockReply{coop::kMaxSessionTickMs, coop::kMaxSessionTickMs}, 103));
 }
 
 void test_round_trips() {
@@ -91,12 +100,12 @@ void test_header_rejection() {
 
     auto invalid_minor = original;
     invalid_minor[6] = std::byte{0};
-    invalid_minor[7] = std::byte{2};
+    invalid_minor[7] = static_cast<std::byte>(coop::kProtocolMinor + 1U);
     CHECK(!coop::decode_packet(invalid_minor));
 
     auto unsupported_older_minor = original;
     unsupported_older_minor[6] = std::byte{0};
-    unsupported_older_minor[7] = std::byte{0};
+    unsupported_older_minor[7] = static_cast<std::byte>(coop::kProtocolMinor - 1U);
     CHECK(!coop::decode_packet(unsupported_older_minor));
 
     auto invalid_type = original;
@@ -164,6 +173,61 @@ void test_payload_validation() {
     }
     CHECK(threw);
 
+}
+
+void test_delivery_mapping_and_flags() {
+    struct ExpectedDelivery {
+        coop::PacketType type;
+        coop::DeliveryClass delivery;
+    };
+    constexpr std::array expected{
+        ExpectedDelivery{coop::PacketType::hello, coop::DeliveryClass::reliable_ordered},
+        ExpectedDelivery{coop::PacketType::welcome, coop::DeliveryClass::reliable_ordered},
+        ExpectedDelivery{coop::PacketType::reject, coop::DeliveryClass::reliable_ordered},
+        ExpectedDelivery{coop::PacketType::reconnect, coop::DeliveryClass::reliable_ordered},
+        ExpectedDelivery{coop::PacketType::player_state,
+                         coop::DeliveryClass::unreliable},
+        ExpectedDelivery{coop::PacketType::heartbeat,
+                         coop::DeliveryClass::unreliable},
+        ExpectedDelivery{coop::PacketType::goodbye, coop::DeliveryClass::reliable_ordered},
+        ExpectedDelivery{coop::PacketType::clock_probe,
+                         coop::DeliveryClass::unreliable},
+        ExpectedDelivery{coop::PacketType::clock_reply,
+                         coop::DeliveryClass::unreliable},
+    };
+
+    for (const auto& entry : expected) {
+        CHECK(coop::delivery_class(entry.type) == entry.delivery);
+        const bool is_reliable = entry.delivery == coop::DeliveryClass::reliable_ordered;
+        CHECK(coop::packet_flags(entry.type) ==
+              (is_reliable ? coop::kPacketFlagReliableOrdered : 0U));
+    }
+    CHECK(coop::delivery_class(static_cast<coop::PacketType>(255)) ==
+          coop::DeliveryClass::unknown);
+}
+
+void test_delivery_flag_validation() {
+    auto unreliable = packet_with(coop::Heartbeat{});
+    auto unreliable_bytes = coop::encode_packet(unreliable);
+    unreliable_bytes[9] = static_cast<std::byte>(coop::kPacketFlagReliableOrdered);
+    CHECK(!coop::decode_packet(unreliable_bytes));
+
+    auto reliable = packet_with(
+        coop::Hello{1, coop::kDefaultCapabilities, "Wolf", "test-build"});
+    reliable.session_id = 0;
+    reliable.sender_id = 0;
+    auto reliable_bytes = coop::encode_packet(reliable);
+    reliable_bytes[9] = std::byte{0};
+    CHECK(!coop::decode_packet(reliable_bytes));
+
+    bool threw = false;
+    try {
+        unreliable.flags = coop::kPacketFlagReliableOrdered;
+        static_cast<void>(coop::encode_packet(unreliable));
+    } catch (const std::invalid_argument&) {
+        threw = true;
+    }
+    CHECK(threw);
 }
 
 void test_sequence_arithmetic() {
@@ -243,13 +307,89 @@ void test_decoder_mutation_corpus() {
     CHECK(exercised_mutations > 1'000);
 }
 
+void test_clock_malformed_decode() {
+    // Build a valid ClockReply.
+    auto reply = packet_with(coop::ClockReply{1000, 2000}, 200);
+    const auto encoded = coop::encode_packet(reply);
+
+    // Truncated: drop the last u64 (receive_tick).
+    CHECK(!coop::decode_packet(
+        std::span<const std::byte>(encoded.data(), encoded.size() - 8)));
+
+    // Extra trailing byte after a ClockReply.
+    auto trailing = encoded;
+    trailing.push_back(std::byte{0});
+    CHECK(!coop::decode_packet(trailing));
+
+    // Extra trailing byte after a ClockProbe (zero payload, so header only + extra).
+    auto probe = coop::encode_packet(packet_with(coop::ClockProbe{}, 300));
+    trailing = probe;
+    trailing.push_back(std::byte{0});
+    CHECK(!coop::decode_packet(trailing));
+}
+
+void test_clock_encode_rejects_out_of_range_ticks() {
+    // originate_tick exceeds kMaxSessionTickMs.
+    {
+        bool threw = false;
+        try {
+            static_cast<void>(coop::encode_packet(
+                packet_with(coop::ClockReply{coop::kMaxSessionTickMs + 1, 0}, 400)));
+        } catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        CHECK(threw);
+    }
+
+    // receive_tick exceeds kMaxSessionTickMs.
+    {
+        bool threw = false;
+        try {
+            static_cast<void>(coop::encode_packet(
+                packet_with(coop::ClockReply{0, coop::kMaxSessionTickMs + 1}, 401)));
+        } catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        CHECK(threw);
+    }
+}
+
+void test_clock_decode_rejects_out_of_range_ticks() {
+    // Build valid ClockReply then patch the payload bytes to exceed the range.
+    auto reply = packet_with(coop::ClockReply{1000, 2000}, 500);
+    auto encoded = coop::encode_packet(reply);
+
+    // The ClockReply payload is two u64s (16 bytes) starting after the header.
+    const auto payload_offset = coop::kHeaderSize;
+
+    // Set originate_tick (first u64) bytes to 0xFF to exceed kMaxSessionTickMs.
+    auto patched = encoded;
+    for (std::size_t i = 0; i < 8; ++i) {
+        patched[payload_offset + i] = std::byte{0xFF};
+    }
+    CHECK(!coop::decode_packet(patched));
+
+    // Same for receive_tick (second u64).
+    patched = encoded;
+    for (std::size_t i = 0; i < 8; ++i) {
+        patched[payload_offset + 8 + i] = std::byte{0xFF};
+    }
+    CHECK(!coop::decode_packet(patched));
+}
+
 }  // namespace
 
 int main() {
     test_round_trips();
     test_header_rejection();
     test_payload_validation();
+    test_delivery_mapping_and_flags();
+    test_delivery_flag_validation();
     test_sequence_arithmetic();
+    test_clock_round_trips();
+    test_clock_malformed_decode();
+    test_clock_encode_rejects_out_of_range_ticks();
+    test_clock_decode_rejects_out_of_range_ticks();
     test_decoder_smoke_fuzz();
     test_decoder_mutation_corpus();
 

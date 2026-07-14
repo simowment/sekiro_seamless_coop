@@ -25,10 +25,11 @@ Established behavior:
 
 Decision:
 
-Use this release as a feature and compatibility reference only. With the
-reported Discord authorization, static and dynamic binary analysis is allowed
-after the permission record and exact binary are placed in reference/authorized.
-Do not redistribute the original binary or copy decompiler output into source.
+Use this release as a feature and compatibility reference only. A provisional
+static inventory/report was produced from a locally supplied artifact with
+recorded version, source, and SHA-256 details. It remains quarantined hypothesis
+material until reproduced through the project's evidence process. Do not
+redistribute the original binary or copy decompiler output into source.
 
 ## Loading and runtime extension
 
@@ -62,8 +63,10 @@ Established facts:
 
 Decision:
 
-Preferred initial detour library unless the selected loader already exposes a
-safe hook API. Wrap every hook in our own HookHandle abstraction.
+Do not include MinHook in the runtime until a concrete game-thread operation has
+an independently verified target boundary, full ABI, return contract, and live
+canary. The first provisional forwarding detour failed its in-world canary and
+was removed rather than retained behind an option.
 
 ## Networking
 
@@ -84,6 +87,25 @@ Decision:
 
 Target transport for production. Keep the current raw-UDP prototype as a small
 test transport. Protocol messages must not depend directly on Steam types.
+
+Implementation note (2026-07-11):
+
+- The provisional local Yui-reference report records `SteamNetworkingSockets009`,
+  networking-utils, and connection-status callback evidence. That supports a
+  connection-oriented transport boundary, but its packet/channel policy remains
+  unknown and no reference implementation text was copied.
+- The optional direct-IP backend is pinned through vcpkg to upstream v1.6.0,
+  commit `2cb93a06350bb065db53abdb0d87cf297e0bfd34`.
+- ICE is disabled for the first slice. It uses one listener/connector pair,
+  numeric IP addresses, reliable control messages, and unreliable realtime
+  snapshots.
+- GNS stays behind `ITransport` and is linked into the lab only, not the
+  injected runtime DLL. Two actual OS processes exercise it in CTest; real-GNS
+  lifecycle regressions cover bounded graceful drain, fresh listener reuse,
+  incompatible-peer and oversized-message release, abrupt-close notification,
+  silent-candidate timeout, and token-based resume.
+- Peer certificates/password authentication, Steam signaling, SDR, and invites
+  remain out of scope for the trusted-peer pet-project milestone.
 
 ### Steam Networking
 

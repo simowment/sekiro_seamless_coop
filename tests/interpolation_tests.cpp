@@ -1,3 +1,4 @@
+#include "coop/clock_offset_estimator.hpp"
 #include "coop/interpolation.hpp"
 
 #include <cmath>
@@ -106,6 +107,55 @@ void test_invalid_configuration() {
     CHECK(threw);
 }
 
+void test_clock_offset_composition_with_interpolator() {
+    // Simulate a scenario where the remote peer's clock is ahead of local by
+    // +500ms (i.e., remote time = local time + 500).
+    coop::ClockOffsetEstimator estimator;
+    // t1=100, t2=600, t3=700, t4=200 → offset = ((600-100)+(700-200))/2 = (500+500)/2 = 500
+    CHECK(estimator.apply_measurement(100, 600, 700, 200));
+    CHECK(estimator.offset_ms().has_value());
+    CHECK(*estimator.offset_ms() == 500);
+
+    // Build an interpolator with states in remote time.
+    coop::PlayerInterpolator interpolator({.delay_ms = 0, .max_extrapolation_ms = 0, .max_samples = 8});
+    auto first = state(900, 0.0F);
+    auto second = state(1100, 10.0F);
+    CHECK(interpolator.push(first));
+    CHECK(interpolator.push(second));
+
+    // To sample the midpoint (remote time 1000, x=5), estimate the
+    // corresponding local render time via the clock estimator:
+    //   remote = local + offset ⇒ local = remote - offset = 1000 - 500 = 500.
+    const auto midpoint_remote = estimator.estimate_remote_ms(500);
+    CHECK(midpoint_remote.has_value());
+    CHECK(*midpoint_remote == 1000);
+
+    const auto result = interpolator.sample(*midpoint_remote);
+    CHECK(result.has_value());
+    if (result) {
+        CHECK(close(result->position.x, 5.0F));
+        CHECK(result->sample_time_ms == 1000);
+    }
+
+    // Test at the exact first sample time (remote 900, x=0).
+    const auto early_local = 900 - 500;  // local = remote - offset = 400
+    const auto early_remote = estimator.estimate_remote_ms(static_cast<std::uint64_t>(early_local));
+    CHECK(early_remote.has_value());
+    CHECK(*early_remote == 900);
+    const auto at_first = interpolator.sample(*early_remote);
+    CHECK(at_first.has_value());
+    if (at_first) CHECK(close(at_first->position.x, 0.0F));
+
+    // Test at the exact second sample time (remote 1100, x=10).
+    const auto late_local = 1100 - 500;  // local = 600
+    const auto late_remote = estimator.estimate_remote_ms(static_cast<std::uint64_t>(late_local));
+    CHECK(late_remote.has_value());
+    CHECK(*late_remote == 1100);
+    const auto at_second = interpolator.sample(*late_remote);
+    CHECK(at_second.has_value());
+    if (at_second) CHECK(close(at_second->position.x, 10.0F));
+}
+
 }  // namespace
 
 int main() {
@@ -114,6 +164,7 @@ int main() {
     test_teleport_snaps_without_sweeping();
     test_duplicate_and_buffer_bound();
     test_invalid_configuration();
+    test_clock_offset_composition_with_interpolator();
     if (failures != 0) {
         std::cerr << failures << " interpolation test(s) failed\n";
         return 1;

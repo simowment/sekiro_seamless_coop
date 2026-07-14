@@ -66,6 +66,19 @@ Passing a packet demo or spawning a second model is not completion.
 
 These are deferred until the two-player campaign is reliable.
 
+### Active pet-project profile
+
+The current development target is a private two-player pet project between
+trusted peers over loopback, LAN, or manual direct IP. Passwords, certificates,
+public matchmaking, Steam invites, hostile-peer hardening, ICE, and relays are
+deferred. GameNetworkingSockets may provide basic encrypted direct-IP transport
+without claiming authenticated peer identity.
+
+This scope reduction does not relax crash/save reliability: exact executable
+matching, bounded parsing, transactional hooks, known-thread memory access,
+clean DLL lifecycle, and disposable backed-up saves remain required before
+real-game mutation tests.
+
 ## 4. Non-negotiable engineering rules
 
 - Host authority decides enemy AI, damage, posture breaks, boss phases, world
@@ -76,8 +89,11 @@ These are deferred until the two-player campaign is reliable.
 - All addresses are found by validated signatures or typed traversal from a
   validated root. No release code relies on a bare absolute address.
 - Hooks install transactionally and uninstall cleanly.
-- Game memory is accessed only on a known-safe game thread or through a queued
-  command applied there.
+- Game-memory writes and engine calls occur only on a known-safe game thread or
+  through a queued command applied there. A read-only observational prototype
+  may copy memory through `ReadProcessMemory` off-thread only when every pointer
+  read is bounded, the final snapshot is contiguous, object identity is checked
+  before and after the copy, and any failure produces no sample.
 - Unsupported versions disable the runtime before patching.
 - Save writes use an explicit transaction or session overlay and are backed up
   before the first co-op session.
@@ -186,7 +202,7 @@ Diagnostics:
 
 ### Message delivery
 
-Unreliable sequenced:
+Unreliable latest-state traffic (sequence-filtered by `CoopSession`):
 
 - Player transform, velocity, facing, locomotion state, aim, and short-lived
   effects.
@@ -224,14 +240,13 @@ Rates are budgets, not constants. Profiling decides final values.
 
 ## 7. Phase roadmap
 
-### Phase 0: Workspace, authorization, and reproducibility
+### Phase 0: Workspace, provenance, and reproducibility
 
 Goal:
 Make every later result attributable and repeatable.
 
 Work:
 
-- Record author permission for reference-mod analysis.
 - Hash the original archive, DLLs, Sekiro executable, and loader inputs.
 - Establish source control, issue labels, build presets, formatting, tests, and
   an artifact naming convention.
@@ -241,16 +256,14 @@ Work:
 
 Deliverables:
 
-- Authorization record.
 - SHA-256 manifest tool and baseline manifest.
 - Repository skeleton and CI build.
 - Threat model and data-handling policy.
 
 Gate:
-Inputs are hashed, permission evidence is stored locally, and a clean checkout
-builds a placeholder runtime.
+Inputs are hashed and a clean checkout builds a placeholder runtime.
 
-### Phase 1: Authorized reference analysis
+### Phase 1: Reference analysis
 
 Goal:
 Recover useful contracts from Sekiro Online without inheriting its bugs or code.
@@ -291,11 +304,13 @@ Prove the architecture with two local processes before touching Sekiro.
 Work:
 
 - Migrate and harden the existing packet/UDP prototype.
-- Define ITransport, IGameAdapter, IClock, ILogger, and ISaveOverlay.
+- Define only demonstrated boundaries: transport, clock, logging, and random sources. Add game/save interfaces only when multiple real implementations require polymorphism.
 - Add loopback and fault-injection transports.
 - Implement handshake, version negotiation, host/join, heartbeat, timeout,
   reconnect, player snapshots, interpolation, and clean leave.
-- Add deterministic mock players and mock enemies.
+- Keep one lab-only deterministic moving transform for timing and transport
+  evidence. Do not invent enemy or gameplay behavior before verified Sekiro
+  observations define those contracts.
 - Add packet-loss, latency, jitter, duplication, reordering, and corruption
   simulation.
 
@@ -313,7 +328,7 @@ jitter without crash, unbounded memory, or permanent desync.
 ### Phase 3: Bootstrap and game-version safety
 
 Goal:
-Load a no-op runtime into Sekiro and prove safe lifecycle handling.
+Load a guarded read-only runtime into Sekiro and prove safe lifecycle handling.
 
 Work:
 
@@ -321,8 +336,9 @@ Work:
 - Select the least invasive maintainable bootstrap.
 - Detect executable SHA-256, PE timestamp, image size, and stable code hashes.
 - Implement masked signature scanning with expected match counts.
-- Add hook transactions, thread-affinity queue, structured logging, and crash
-  metadata.
+- Add guarded hook lifecycle, structured logging, and crash metadata. Design a
+  game-write dispatch path only after a verified native lifecycle and concrete
+  write use case define its producer, consumer, payload, and teardown contract.
 - Verify unload/exit behavior repeatedly.
 
 Deliverables:
@@ -330,16 +346,17 @@ Deliverables:
 - Launcher/bootstrap spike.
 - Version manifest format.
 - Signature scanner and offline scanner tests.
-- No-op in-game log proving frame/update hooks.
+- Guarded in-game forwarding-canary log.
 
 Gate:
-Fifty launch, title-screen, new/load game, return-to-title, and exit cycles
-complete without crash. A modified executable fails closed before hooks.
+The read-only runtime completes a bounded title-to-world stability run without
+crash or unexpected file changes. A modified executable fails closed. Any future
+hook requires a separate exact-ABI canary before integration.
 
 ### Phase 4: Local player extraction and remote avatar
 
 Goal:
-Show one stable remote character in a local mock session.
+Show one stable remote character in a controlled local two-process session.
 
 Work:
 
@@ -738,17 +755,17 @@ scenario results, package contents, and documentation.
 
 ## 13. Immediate execution queue
 
-1. Initialize source control in this directory.
-2. Place the authorized reference binary and permission record under
-   reference/authorized.
-3. Generate SHA-256 and PE inventory reports.
-4. Install or locate Ghidra and create the hash-named analysis project.
-5. Migrate the existing protocol prototype into the target layout.
-6. Add transport, clock, game-adapter, and logging interfaces.
-7. Build with MSVC x64 in addition to the current MinGW prototype.
-8. Run unit, DLL smoke, and two-process synchronization tests.
-9. Produce the Phase 1 reference-analysis report.
-10. When Sekiro is installed, begin the no-op bootstrap and game-version spike.
+1. Finish the Phase 2 evidence: decoder fuzzing and the impaired 30-minute
+   separate-process gate.
+2. Complete the disposable-save restore drill and classify title/in-world module
+   baselines.
+3. Derive and verify the first read-only local-player transform contract for the
+   fingerprinted build; keep every memory write disabled.
+4. The first provisional forwarding canary crashed entering the world and the
+   detour was removed. Recover a full ABI and concrete write use case before
+   implementing any future hook; keep game-memory writes disabled.
+5. Derive remote-avatar contracts only from reproducible Sekiro
+   observations; do not fill missing game behavior with mocks.
 
 ## 14. First information needed from the game install
 

@@ -1,0 +1,29 @@
+#pragma once
+
+#include <atomic>
+#include <cstdint>
+
+// IAT hook on PeekMessageW that provides a confirmed game-thread entry point.
+// The detour calls sekiro106_lifecycle_canary() which records the call and
+// drains the GameThreadMailbox — the safe dispatch path for all game-thread
+// work including phantom spawn and transform updates.
+//
+// The former inline CALL detour at RVA 0xA7A275 crashed during its first live
+// canary and was removed. This IAT hook is a safer alternative that does not
+// patch executable code.
+
+class Sekiro106LifecycleHook {
+public:
+    static bool install(std::uint32_t& error_code) noexcept;
+    static bool uninstall() noexcept;
+    [[nodiscard]] static bool is_installed() noexcept;
+    [[nodiscard]] static std::uint64_t call_count() noexcept;
+    [[nodiscard]] static std::uint32_t thread_id() noexcept;
+
+    static void record_call() noexcept;
+
+    Sekiro106LifecycleHook() = delete;
+    static inline std::atomic<std::uint64_t> s_call_count{0};
+    static inline std::atomic<std::uint32_t> s_thread_id{0};
+    static inline std::atomic<bool> s_installed{false};
+};

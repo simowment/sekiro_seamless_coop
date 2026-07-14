@@ -11,6 +11,8 @@
 namespace coop {
 namespace {
 
+constexpr auto kControlFlushTimeout = std::chrono::milliseconds{500};
+
 bool constant_time_equal(const ReconnectToken& left, const ReconnectToken& right) {
     unsigned int difference = 0;
     for (std::size_t index = 0; index < left.size(); ++index) {
@@ -61,6 +63,15 @@ bool CoopSession::start(SessionConfig config, std::string& error) {
         error = "local session capabilities omit a required feature";
         return false;
     }
+    if (!transport_->supports(DeliveryClass::unreliable)) {
+        error = "transport does not support unreliable delivery";
+        return false;
+    }
+    if (config.require_reliable_transport &&
+        !transport_->supports(DeliveryClass::reliable_ordered)) {
+        error = "transport does not support required reliable-ordered delivery";
+        return false;
+    }
     if (config.role == SessionRole::client && config.remote_port == 0) {
         error = "client remote port cannot be zero";
         return false;
@@ -72,6 +83,7 @@ bool CoopSession::start(SessionConfig config, std::string& error) {
     if (config.hello_interval <= std::chrono::milliseconds::zero() ||
         config.state_interval <= std::chrono::milliseconds::zero() ||
         config.heartbeat_interval <= std::chrono::milliseconds::zero() ||
+        config.clock_probe_interval <= std::chrono::milliseconds::zero() ||
         config.peer_timeout <= std::chrono::milliseconds::zero() ||
         config.reconnect_grace < std::chrono::milliseconds::zero()) {
         error = "session intervals must be positive";
@@ -114,11 +126,14 @@ bool CoopSession::start(SessionConfig config, std::string& error) {
     clear_connection_identity();
     local_peer_id_ = config_.role == SessionRole::host ? 1U : 2U;
     remote_peer_id_ = config_.role == SessionRole::host ? 2U : 1U;
-    next_sequence_ = 1;
+    next_control_sequence_ = 1;
+    next_realtime_sequence_ = 1;
     last_hello_ = {};
     last_state_send_ = {};
     last_heartbeat_ = {};
+    last_clock_probe_ = {};
     last_peer_packet_ = {};
+    estimator_.reset();
     state_ = config_.role == SessionRole::host ? SessionState::listening : SessionState::connecting;
     logger_->log(LogLevel::info, "session", state_text());
     return true;
@@ -127,7 +142,10 @@ bool CoopSession::start(SessionConfig config, std::string& error) {
 void CoopSession::stop() noexcept {
     if (state_ == SessionState::connected && peer_) {
         try {
-            send_payload(*peer_, Goodbye{0});
+            if (send_payload(*peer_, Goodbye{0})) {
+                std::string flush_error;
+                static_cast<void>(transport_->flush(kControlFlushTimeout, flush_error));
+            }
         } catch (...) {
         }
     }
@@ -136,12 +154,30 @@ void CoopSession::stop() noexcept {
     remote_endpoint_.reset();
     latest_remote_state_.reset();
     clear_connection_identity();
+    estimator_.reset();
     state_ = SessionState::stopped;
 }
 
 void CoopSession::tick(const PlayerState& local_state) {
+    tick(std::optional<PlayerState>{local_state});
+}
+
+void CoopSession::tick(const std::optional<PlayerState>& local_state) {
     if (state_ == SessionState::stopped || state_ == SessionState::failed) return;
     const auto now = clock_->now();
+    const auto local_tick = session_time_ms();
+    if (local_tick > kMaxSessionTickMs) {
+        last_error_ = "session exceeded the seven-day protocol tick limit";
+        logger_->log(LogLevel::error, "session", last_error_);
+        transport_->close();
+        peer_.reset();
+        remote_endpoint_.reset();
+        latest_remote_state_.reset();
+        estimator_.reset();
+        pending_clock_originate_tick_.reset();
+        state_ = SessionState::failed;
+        return;
+    }
 
     for (int index = 0; index < 64; ++index) {
         std::string receive_error;
@@ -152,6 +188,17 @@ void CoopSession::tick(const PlayerState& local_state) {
         }
         process_datagram(*datagram, now);
         if (state_ == SessionState::stopped || state_ == SessionState::failed) break;
+    }
+
+    if (transport_->take_peer_disconnect() && state_ == SessionState::connected) {
+        transition_after_disconnect(true, now);
+    }
+
+    if (state_ == SessionState::connected && peer_ &&
+        now - last_peer_packet_ > config_.peer_timeout) {
+        last_error_ = "peer timed out";
+        logger_->log(LogLevel::warning, "session", last_error_);
+        transition_after_disconnect(true, now);
     }
 
     if (state_ == SessionState::connecting) {
@@ -175,18 +222,28 @@ void CoopSession::tick(const PlayerState& local_state) {
 
     if (state_ != SessionState::connected || !peer_) return;
 
-    if (now - last_state_send_ >= config_.state_interval) {
-        send_payload(*peer_, local_state);
+    if (local_state && now - last_state_send_ >= config_.state_interval) {
+        auto timestamped_state = *local_state;
+        timestamped_state.sample_time_ms = local_tick;
+        send_payload(*peer_, timestamped_state);
         last_state_send_ = now;
     }
     if (now - last_heartbeat_ >= config_.heartbeat_interval) {
         send_payload(*peer_, Heartbeat{});
         last_heartbeat_ = now;
     }
-    if (now - last_peer_packet_ > config_.peer_timeout) {
-        last_error_ = "peer timed out";
-        logger_->log(LogLevel::warning, "session", last_error_);
-        transition_after_disconnect(true, now);
+    if (pending_clock_originate_tick_ &&
+        local_tick - *pending_clock_originate_tick_ > kMaxRttMs) {
+        pending_clock_originate_tick_.reset();
+    }
+    if ((negotiated_capabilities_ & kCapabilityClockSync) != 0 &&
+        !pending_clock_originate_tick_ &&
+        now - last_clock_probe_ >= config_.clock_probe_interval) {
+        std::uint64_t probe_tick = 0;
+        if (send_payload(*peer_, ClockProbe{}, &probe_tick)) {
+            pending_clock_originate_tick_ = probe_tick;
+        }
+        last_clock_probe_ = now;
     }
 }
 
@@ -205,10 +262,22 @@ void CoopSession::process_datagram(const Datagram& datagram, TimePoint now) {
     const auto decoded = decode_packet(datagram.bytes);
     if (!decoded) {
         ++stats_.malformed_packets;
+        if (config_.role == SessionRole::host && state_ == SessionState::listening) {
+            transport_->disconnect_peer();
+        }
+        return;
+    }
+    const Packet& packet = *decoded.packet;
+    const auto expected_delivery = delivery_class(packet_type(packet.payload));
+    if (datagram.delivery != DeliveryClass::unknown &&
+        datagram.delivery != expected_delivery) {
+        ++stats_.malformed_packets;
+        if (config_.role == SessionRole::host && state_ == SessionState::listening) {
+            transport_->disconnect_peer();
+        }
         return;
     }
     ++stats_.received_packets;
-    const Packet& packet = *decoded.packet;
 
     if (config_.role == SessionRole::host && std::holds_alternative<Hello>(packet.payload)) {
         const auto& hello = std::get<Hello>(packet.payload);
@@ -218,21 +287,30 @@ void CoopSession::process_datagram(const Datagram& datagram, TimePoint now) {
         }
         if (packet.session_id != 0 || packet.sender_id != 0 || hello.nonce == 0) {
             ++stats_.rejected_packets;
-            reject_handshake(datagram.sender, hello.nonce, RejectReason::malformed_handshake,
-                             "invalid initial handshake");
+            if (state_ == SessionState::listening) {
+                reject_handshake(datagram.sender, hello.nonce,
+                                 RejectReason::malformed_handshake,
+                                 "invalid initial handshake");
+            }
             return;
         }
         if (hello.build_id != config_.build_id) {
             ++stats_.rejected_packets;
-            reject_handshake(datagram.sender, hello.nonce, RejectReason::incompatible_build,
-                             "peer build is incompatible");
+            if (state_ == SessionState::listening) {
+                reject_handshake(datagram.sender, hello.nonce,
+                                 RejectReason::incompatible_build,
+                                 "peer build is incompatible");
+            }
             return;
         }
         const auto negotiated = hello.capabilities & config_.capabilities;
         if ((negotiated & kRequiredCapabilities) != kRequiredCapabilities) {
             ++stats_.rejected_packets;
-            reject_handshake(datagram.sender, hello.nonce, RejectReason::missing_capability,
-                             "peer lacks a required capability");
+            if (state_ == SessionState::listening) {
+                reject_handshake(datagram.sender, hello.nonce,
+                                 RejectReason::missing_capability,
+                                 "peer lacks a required capability");
+            }
             return;
         }
 
@@ -262,14 +340,15 @@ void CoopSession::process_datagram(const Datagram& datagram, TimePoint now) {
             }
             state_ = SessionState::connected;
             last_peer_packet_ = now;
-            last_remote_sequence_ = packet.sequence;
+            last_remote_control_sequence_ = packet.sequence;
             send_welcome(*peer_, false);
             logger_->log(LogLevel::info, "session", "peer connected");
         } else if (state_ == SessionState::connected && peer_ == datagram.sender &&
                    hello.nonce == peer_nonce_ &&
-                   (!last_remote_sequence_ || is_sequence_newer(packet.sequence, *last_remote_sequence_))) {
+                   (!last_remote_control_sequence_ ||
+                    is_sequence_newer(packet.sequence, *last_remote_control_sequence_))) {
             last_peer_packet_ = now;
-            last_remote_sequence_ = packet.sequence;
+            last_remote_control_sequence_ = packet.sequence;
             send_welcome(*peer_, false);
         }
         return;
@@ -286,10 +365,13 @@ void CoopSession::process_datagram(const Datagram& datagram, TimePoint now) {
             reconnect.nonce == 0 || now > reconnect_deadline_ || !endpoint_matches ||
             !constant_time_equal(reconnect.token, reconnect_token_)) {
             ++stats_.rejected_packets;
+            if (state_ == SessionState::listening) transport_->disconnect_peer();
             return;
         }
-        if (last_remote_sequence_ && !is_sequence_newer(packet.sequence, *last_remote_sequence_)) {
+        if (last_remote_control_sequence_ &&
+            !is_sequence_newer(packet.sequence, *last_remote_control_sequence_)) {
             ++stats_.stale_packets;
+            if (state_ == SessionState::listening) transport_->disconnect_peer();
             return;
         }
 
@@ -300,7 +382,7 @@ void CoopSession::process_datagram(const Datagram& datagram, TimePoint now) {
         peer_nonce_ = reconnect.nonce;
         state_ = SessionState::connected;
         last_peer_packet_ = now;
-        last_remote_sequence_ = packet.sequence;
+        last_remote_control_sequence_ = packet.sequence;
         if (newly_resumed) ++stats_.reconnects;
         send_welcome(*peer_, true);
         logger_->log(LogLevel::info, "session", "peer reconnected");
@@ -318,7 +400,8 @@ void CoopSession::process_datagram(const Datagram& datagram, TimePoint now) {
             welcome.client_nonce != nonce_ ||
             (welcome.capabilities & kRequiredCapabilities) != kRequiredCapabilities ||
             (welcome.capabilities & ~config_.capabilities) != 0 ||
-            (last_remote_sequence_ && !is_sequence_newer(packet.sequence, *last_remote_sequence_))) {
+            (last_remote_control_sequence_ &&
+             !is_sequence_newer(packet.sequence, *last_remote_control_sequence_))) {
             ++stats_.rejected_packets;
             return;
         }
@@ -330,7 +413,7 @@ void CoopSession::process_datagram(const Datagram& datagram, TimePoint now) {
         reconnect_deadline_ = now + config_.reconnect_grace;
         state_ = SessionState::connected;
         last_peer_packet_ = now;
-        last_remote_sequence_ = packet.sequence;
+        last_remote_control_sequence_ = packet.sequence;
         if (welcome.resumed) ++stats_.reconnects;
         logger_->log(LogLevel::info, "session", welcome.resumed ? "session resumed" : "session connected");
         return;
@@ -345,6 +428,7 @@ void CoopSession::process_datagram(const Datagram& datagram, TimePoint now) {
             return;
         }
         last_error_ = rejection.message.empty() ? "host rejected the session" : rejection.message;
+        transport_->close();
         state_ = SessionState::failed;
         ++stats_.rejected_packets;
         logger_->log(LogLevel::error, "session", last_error_);
@@ -353,13 +437,19 @@ void CoopSession::process_datagram(const Datagram& datagram, TimePoint now) {
 
     if (state_ != SessionState::connected || !peer_ || *peer_ != datagram.sender) {
         ++stats_.rejected_packets;
+        if (config_.role == SessionRole::host && state_ == SessionState::listening) {
+            transport_->disconnect_peer();
+        }
         return;
     }
     if (packet.session_id != session_id_ || packet.sender_id != remote_peer_id_) {
         ++stats_.rejected_packets;
         return;
     }
-    if (last_remote_sequence_ && !is_sequence_newer(packet.sequence, *last_remote_sequence_)) {
+    auto& last_remote_sequence = expected_delivery == DeliveryClass::reliable_ordered
+                                     ? last_remote_control_sequence_
+                                     : last_remote_realtime_sequence_;
+    if (last_remote_sequence && !is_sequence_newer(packet.sequence, *last_remote_sequence)) {
         ++stats_.stale_packets;
         return;
     }
@@ -368,18 +458,51 @@ void CoopSession::process_datagram(const Datagram& datagram, TimePoint now) {
             ++stats_.rejected_packets;
             return;
         }
-        last_remote_sequence_ = packet.sequence;
+        last_remote_sequence = packet.sequence;
         last_peer_packet_ = now;
         reconnect_deadline_ = now + config_.reconnect_grace;
         latest_remote_state_ = *player;
         ++stats_.remote_state_samples;
     } else if (std::holds_alternative<Heartbeat>(packet.payload)) {
-        last_remote_sequence_ = packet.sequence;
+        last_remote_sequence = packet.sequence;
         last_peer_packet_ = now;
         reconnect_deadline_ = now + config_.reconnect_grace;
-    } else if (std::holds_alternative<Goodbye>(packet.payload)) {
-        last_remote_sequence_ = packet.sequence;
+    } else if (std::holds_alternative<ClockProbe>(packet.payload)) {
+        if ((negotiated_capabilities_ & kCapabilityClockSync) == 0) {
+            ++stats_.rejected_packets;
+            return;
+        }
+        last_remote_sequence = packet.sequence;
         last_peer_packet_ = now;
+        reconnect_deadline_ = now + config_.reconnect_grace;
+        // t1 = probe header tick, t2 = local receipt time
+        send_payload(*peer_, ClockReply{packet.tick, session_time_ms()});
+    } else if (std::holds_alternative<ClockReply>(packet.payload)) {
+        if ((negotiated_capabilities_ & kCapabilityClockSync) == 0) {
+            ++stats_.rejected_packets;
+            return;
+        }
+        const auto& reply = std::get<ClockReply>(packet.payload);
+        // Reject stale or unsolicited replies — require a matching pending probe.
+        if (!pending_clock_originate_tick_.has_value() ||
+            reply.originate_tick != *pending_clock_originate_tick_) {
+            ++stats_.rejected_packets;
+            return;
+        }
+        // Clear pending so one reply cannot be replayed, even if the
+        // measurement itself is bounded-invalid.
+        pending_clock_originate_tick_.reset();
+        last_remote_sequence = packet.sequence;
+        last_peer_packet_ = now;
+        reconnect_deadline_ = now + config_.reconnect_grace;
+        // t1 = originate_tick, t2 = receive_tick, t3 = reply header tick, t4 = now
+        static_cast<void>(
+            estimator_.apply_measurement(reply.originate_tick, reply.receive_tick,
+                                         packet.tick, session_time_ms()));
+    } else if (std::holds_alternative<Goodbye>(packet.payload)) {
+        last_remote_sequence = packet.sequence;
+        last_peer_packet_ = now;
+        ++stats_.graceful_disconnects;
         if (config_.role == SessionRole::client) {
             peer_.reset();
             remote_endpoint_.reset();
@@ -390,6 +513,7 @@ void CoopSession::process_datagram(const Datagram& datagram, TimePoint now) {
             last_error_ = "host ended the session";
             logger_->log(LogLevel::info, "session", last_error_);
         } else {
+            last_error_.clear();
             transition_after_disconnect(false, now);
         }
     } else {
@@ -397,13 +521,20 @@ void CoopSession::process_datagram(const Datagram& datagram, TimePoint now) {
     }
 }
 
-bool CoopSession::send_payload(const Endpoint& endpoint, PacketPayload payload) {
+bool CoopSession::send_payload(const Endpoint& endpoint, PacketPayload payload,
+                               std::uint64_t* out_tick) {
     try {
+        const PacketType type = packet_type(payload);
+        const DeliveryClass expected_delivery = delivery_class(type);
         Packet packet;
         packet.protocol_minor = kProtocolMinor;
-        packet.sequence = next_sequence_++;
+        auto& next_sequence = expected_delivery == DeliveryClass::reliable_ordered
+                                  ? next_control_sequence_
+                                  : next_realtime_sequence_;
+        packet.sequence = next_sequence++;
         packet.tick = session_time_ms();
-        packet.flags = 0;
+        if (out_tick) *out_tick = packet.tick;
+        packet.flags = packet_flags(type);
 
         if (std::holds_alternative<Hello>(payload) || std::holds_alternative<Reject>(payload)) {
             packet.session_id = 0;
@@ -415,11 +546,24 @@ bool CoopSession::send_payload(const Endpoint& endpoint, PacketPayload payload) 
         packet.payload = std::move(payload);
 
         const auto bytes = encode_packet(packet);
+        DeliveryClass actual_delivery = expected_delivery;
+        bool downgraded = false;
+        if (!transport_->supports(actual_delivery)) {
+            if (actual_delivery != DeliveryClass::reliable_ordered ||
+                config_.require_reliable_transport ||
+                !transport_->supports(DeliveryClass::unreliable)) {
+                last_error_ = "transport cannot provide the packet's delivery class";
+                return false;
+            }
+            actual_delivery = DeliveryClass::unreliable;
+            downgraded = true;
+        }
         std::string error;
-        if (!transport_->send_to(endpoint, bytes, error)) {
+        if (!transport_->send_to(endpoint, actual_delivery, bytes, error)) {
             last_error_ = std::move(error);
             return false;
         }
+        if (downgraded) ++stats_.delivery_downgrades;
         ++stats_.sent_packets;
         return true;
     } catch (const std::exception& exception) {
@@ -435,7 +579,11 @@ void CoopSession::send_welcome(const Endpoint& endpoint, bool resumed) {
 
 void CoopSession::reject_handshake(const Endpoint& endpoint, std::uint64_t client_nonce,
                                    RejectReason reason, std::string message) {
-    send_payload(endpoint, Reject{client_nonce, reason, std::move(message)});
+    if (send_payload(endpoint, Reject{client_nonce, reason, std::move(message)})) {
+        std::string flush_error;
+        static_cast<void>(transport_->flush(kControlFlushTimeout, flush_error));
+    }
+    transport_->disconnect_peer();
 }
 
 void CoopSession::transition_after_disconnect(bool allow_reconnect, TimePoint now) {
@@ -443,10 +591,14 @@ void CoopSession::transition_after_disconnect(bool allow_reconnect, TimePoint no
                           (negotiated_capabilities_ & kCapabilityReconnect) != 0 &&
                           config_.reconnect_grace > std::chrono::milliseconds::zero() &&
                           !token_is_zero(reconnect_token_);
+    transport_->disconnect_peer();
     peer_.reset();
     latest_remote_state_.reset();
     last_hello_ = {};
+    last_clock_probe_ = {};
     last_peer_packet_ = {};
+    estimator_.reset();
+    pending_clock_originate_tick_.reset();
     std::string random_error;
     if (!generate_identifier(nonce_, random_error)) {
         clear_connection_identity();
@@ -471,7 +623,10 @@ void CoopSession::clear_connection_identity() {
     reconnect_token_.fill(std::byte{0});
     reconnect_address_.clear();
     reconnect_deadline_ = {};
-    last_remote_sequence_.reset();
+    last_remote_control_sequence_.reset();
+    last_remote_realtime_sequence_.reset();
+    estimator_.reset();
+    pending_clock_originate_tick_.reset();
 }
 
 bool CoopSession::generate_identifier(std::uint64_t& identifier, std::string& error) noexcept {
@@ -501,6 +656,10 @@ std::uint64_t CoopSession::session_time_ms() const noexcept {
     const auto elapsed =
         std::chrono::duration_cast<std::chrono::milliseconds>(now - clock_origin_).count();
     return static_cast<std::uint64_t>(elapsed);
+}
+
+std::optional<std::uint64_t> CoopSession::estimated_remote_time_ms() const noexcept {
+    return estimator_.estimate_remote_ms(session_time_ms());
 }
 
 }  // namespace coop
