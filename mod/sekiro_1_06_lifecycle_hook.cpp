@@ -3,6 +3,7 @@
 #include "sekiro_1_06_character_spawner.hpp"
 #include "sekiro_1_06_dispatch_canary.hpp"
 #include "sekiro_1_06_peer_position.hpp"
+#include "sekiro_1_06_avatar_vitals.hpp"
 #include "sekiro_1_06_player_factory.hpp"
 #include "sekiro_1_06_ui_overlay.hpp"
 
@@ -347,6 +348,7 @@ extern "C" void sekiro106_lifecycle_canary() noexcept {
 #endif
     GameThreadMailbox::instance().drain_and_execute();
     sekiro106::player_factory::poll_trigger_files();
+    sekiro106::avatar_vitals::tick();
     handle_character_dump();
 
     // Keybinds — set coordination flags consumed by the worker thread.

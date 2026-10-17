@@ -23,6 +23,10 @@ namespace sekiro106::state_relay {
 
 inline constexpr std::uint32_t kStateMessageType = 1;      // position, rotation, movement
 inline constexpr std::uint32_t kBehaviorMessageType = 0x18; // animation / behavior state
+// Hit report: when the local player damages another player's character, the engine hands a
+// 0xC0-byte record to that character's PlayerSession (slot 4, type 0x14 in PlayerNetworkSession).
+inline constexpr std::uint32_t kHitMessageType = 0x14;
+inline constexpr std::uint32_t kHitMessageSize = 0xC0;
 // True for the engine message types the relay carries.
 constexpr bool is_relayed_type(std::uint32_t type) noexcept {
     return type == kStateMessageType || type == kBehaviorMessageType;
@@ -40,6 +44,7 @@ struct Stats {
     std::uint64_t fed = 0;             // relayed messages handed to the remote player
     std::uint64_t receive_calls = 0;   // remote receive calls (all types)
     std::uint64_t dropped = 0;         // inbound packets dropped because the queue was full
+    std::uint64_t hits_captured = 0;   // hit reports the engine addressed to the remote player
     bool local_attached = false;
     bool remote_attached = false;
 };
@@ -61,6 +66,8 @@ void set_loopback(bool enabled, std::uint32_t delay_ms, float offset_x) noexcept
 
 // Any thread. Outbound: packets tapped from the local player, oldest first.
 bool pop_outbound(StatePacket& packet) noexcept;
+// Any thread. Queues a mod-defined message (not an engine message) for the peer.
+void push_outbound(const StatePacket& packet) noexcept;
 // Any thread. Inbound: packets for the remote player.
 void push_inbound(const StatePacket& packet) noexcept;
 
@@ -68,5 +75,7 @@ void push_inbound(const StatePacket& packet) noexcept;
 // Number of remote receive calls per message type (index < kTypeCount).
 inline constexpr std::size_t kTypeCount = 0x4E;
 [[nodiscard]] std::array<std::uint64_t, kTypeCount> receive_calls_by_type() noexcept;
+// Number of messages the local player sent, per type (diagnostics).
+[[nodiscard]] std::array<std::uint64_t, kTypeCount> local_sends_by_type() noexcept;
 
 }  // namespace sekiro106::state_relay

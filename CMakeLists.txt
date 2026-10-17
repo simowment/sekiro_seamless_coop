@@ -144,6 +144,8 @@ add_library(sekiro_coop SHARED
     mod/sekiro_1_06_remote_player_writer.cpp
     mod/sekiro_1_06_state_relay.cpp
     mod/supported_build_check.cpp
+    mod/game_mode.cpp
+    mod/sekiro_1_06_avatar_vitals.cpp
     mod/sekiro_1_06_ui_overlay.cpp
 )
 target_link_libraries(sekiro_coop PRIVATE coop_core)
@@ -180,6 +182,8 @@ add_library(sekiro_coop_test_runtime SHARED
     mod/sekiro_1_06_remote_player_writer.cpp
     mod/sekiro_1_06_state_relay.cpp
     mod/supported_build_check.cpp
+    mod/game_mode.cpp
+    mod/sekiro_1_06_avatar_vitals.cpp
     mod/sekiro_1_06_ui_overlay.cpp
 )
 target_link_libraries(sekiro_coop_test_runtime PRIVATE coop_core)

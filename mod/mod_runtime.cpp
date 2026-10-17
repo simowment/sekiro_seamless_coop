@@ -2,6 +2,7 @@
 #include "runtime_abi.hpp"
 #include "sekiro_1_06_lifecycle_hook.hpp"
 #include "sekiro_1_06_local_player_reader.hpp"
+#include "sekiro_1_06_avatar_vitals.hpp"
 #include "sekiro_1_06_player_factory.hpp"
 #include "sekiro_1_06_state_relay.hpp"
 #include "sekiro_1_06_peer_position.hpp"
@@ -108,6 +109,11 @@ void pump_native_state(coop::CoopSession& session) {
     while (session.pop_remote_native_state(blob)) {
         if (blob.size() < 2 || blob.size() - 1 > packet.bytes.size()) continue;
         packet.type = static_cast<std::uint32_t>(blob[0]);
+        if (packet.type == sekiro106::avatar_vitals::kMessageType) {
+            sekiro106::avatar_vitals::receive(
+                reinterpret_cast<const std::uint8_t*>(blob.data() + 1), blob.size() - 1);
+            continue;
+        }
         if (!sekiro106::state_relay::is_relayed_type(packet.type)) continue;
         packet.size = static_cast<std::uint32_t>(blob.size() - 1);
         std::memcpy(packet.bytes.data(), blob.data() + 1, packet.size);
@@ -383,10 +389,13 @@ void worker_main() {
                             Sekiro106UiOverlay::set_peer_info("No peer data");
                         }
                         request_remote_avatar();
+                        sekiro106::player_factory::set_remote_avatar_shown(true);
                         pump_native_state(*g_session);
                     } else {
                         sekiro106::peer_position::set_latest(std::nullopt);
                         Sekiro106UiOverlay::set_peer_info("None");
+                        // The peer left (or has not joined yet): hide its avatar.
+                        sekiro106::player_factory::set_remote_avatar_shown(false);
                     }
 #endif
 

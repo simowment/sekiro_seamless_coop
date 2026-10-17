@@ -24,6 +24,7 @@ constexpr std::uintptr_t kNetworkManipulatorVtableRva = 0x29D4530;
 constexpr std::size_t kSessionSlotCount = 12;      // PlayerSession interface
 constexpr std::size_t kSendSlot = 1;               // (self, buf, size, type)
 constexpr std::size_t kReceiveSlot = 6;            // (self, out, buffer, type) -> out
+constexpr std::size_t kHitSlot = 4;                // (self, record) hit report, 0xC0 bytes
 constexpr std::uintptr_t kPlayerSessionOffset = 0x2038;    // in PlayerIns
 constexpr std::uintptr_t kManipulatorOffset = 0x58;        // in PlayerIns
 constexpr std::uintptr_t kNetStateOffset = 0x340;          // in NetworkManipulator
@@ -31,6 +32,11 @@ constexpr std::uintptr_t kNetStateHolderOffset = 0x1E0;    // in the net state o
 constexpr std::uintptr_t kHolderSessionOffset = 0x18;      // in the holder
 constexpr std::size_t kPositionOffsetInPacket = 16;        // 3 x f32 world position
 constexpr std::size_t kMaxInboundPackets = 64;
+// A remote player whose session has no peer key (our PlayerDebugSession avatar) is displaced by
+// FUN_1408dd290 every time a state message is decoded: a debug-loopback feature that rings clones
+// around the player at this radius (metres). It is read nowhere else; zero removes the offset.
+constexpr std::uintptr_t kDebugCloneRadiusRva = 0x3B02ED0;
+constexpr float kDebugCloneRadiusDefault = 2.0f;
 
 // The engine's receive buffer descriptor and result (FUN_141061b40 / FUN_14105e420).
 struct ReceiveBuffer {
@@ -69,6 +75,7 @@ std::deque<TimedPacket> g_inbound_state;     // type 1
 std::deque<TimedPacket> g_inbound_behavior;  // type 0x18
 Stats g_stats;
 std::array<std::uint64_t, kTypeCount> g_receive_by_type{};
+std::array<std::uint64_t, kTypeCount> g_local_sends_by_type{};
 bool g_loopback = false;
 std::uint32_t g_loopback_delay_ms = 0;
 float g_loopback_offset_x = 0.0f;
@@ -123,6 +130,10 @@ void queue_inbound_locked(const StatePacket& packet, unsigned long long release_
 }
 
 void tap_send(void* self, const void* buffer, std::uint32_t size, std::uint32_t type) {
+    if (type < kTypeCount) {
+        std::lock_guard lock(g_mutex);
+        ++g_local_sends_by_type[type];
+    }
     if (is_relayed_type(type) && buffer != nullptr && size != 0 && size <= kMaxStatePacketSize) {
         StatePacket packet;
         packet.type = type;
@@ -145,6 +156,20 @@ void tap_send(void* self, const void* buffer, std::uint32_t size, std::uint32_t 
     }
     // Keep the engine's own behaviour (its debug loopback ring) intact.
     if (g_original_send != nullptr) g_original_send(self, buffer, size, type);
+}
+
+// Replaces slot 4 of the remote player's session: the engine reports a hit the local player landed
+// on the remote player. It goes to the peer, whose player takes it.
+void capture_hit(void* /*self*/, const void* record) {
+    if (record == nullptr) return;
+    StatePacket packet;
+    packet.type = kHitMessageType;
+    packet.size = kHitMessageSize;
+    std::memcpy(packet.bytes.data(), record, kHitMessageSize);
+    std::lock_guard lock(g_mutex);
+    ++g_stats.hits_captured;
+    if (g_outbound.size() >= kMaxInboundPackets) g_outbound.pop_front();
+    g_outbound.push_back(packet);
 }
 
 ReceiveResult* feed_receive(void* /*self*/, ReceiveResult* out, const ReceiveBuffer* buffer,
@@ -216,10 +241,16 @@ bool attach_remote(std::uintptr_t remote_player) noexcept {
     if (g_remote.original == 0) {
         if (!install_copy(g_remote, session)) return false;
         g_remote.entries[1 + kReceiveSlot] = reinterpret_cast<std::uintptr_t>(&feed_receive);
+        g_remote.entries[1 + kHitSlot] = reinterpret_cast<std::uintptr_t>(&capture_hit);
     }
     *reinterpret_cast<volatile std::uintptr_t*>(session) = g_remote.table();
     g_remote.object = session;
     g_stats.remote_attached = true;
+    float radius = 0.0f;
+    const std::uintptr_t radius_address = module_base() + kDebugCloneRadiusRva;
+    if (read_value(radius_address, radius) && radius == kDebugCloneRadiusDefault) {
+        *reinterpret_cast<volatile float*>(radius_address) = 0.0f;
+    }
     return true;
 }
 
@@ -262,6 +293,12 @@ bool pop_outbound(StatePacket& packet) noexcept {
     return true;
 }
 
+void push_outbound(const StatePacket& packet) noexcept {
+    std::lock_guard lock(g_mutex);
+    if (g_outbound.size() >= kMaxInboundPackets) g_outbound.pop_front();
+    g_outbound.push_back(packet);
+}
+
 void push_inbound(const StatePacket& packet) noexcept {
     std::lock_guard lock(g_mutex);
     queue_inbound_locked(packet, 0);
@@ -270,6 +307,11 @@ void push_inbound(const StatePacket& packet) noexcept {
 Stats stats() noexcept {
     std::lock_guard lock(g_mutex);
     return g_stats;
+}
+
+std::array<std::uint64_t, kTypeCount> local_sends_by_type() noexcept {
+    std::lock_guard lock(g_mutex);
+    return g_local_sends_by_type;
 }
 
 std::array<std::uint64_t, kTypeCount> receive_calls_by_type() noexcept {

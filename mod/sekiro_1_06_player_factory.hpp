@@ -25,6 +25,9 @@ namespace sekiro106::player_factory {
 // avatar exists and both relay ends are attached; cheap to call again.
 bool ensure_remote_avatar() noexcept;
 
+// Any thread. Shows or hides the avatar's body; applied on the game thread within 500 ms.
+void set_remote_avatar_shown(bool shown) noexcept;
+
 // Called from the lifecycle hook on the game thread. Throttled internally; cheap when no
 // trigger file exists.
 void poll_trigger_files() noexcept;

@@ -39,11 +39,23 @@ Still true from live testing (2026-07-17):
 - [x] Add safety check on vtable+0x98 (reject garbage pointers)
 - [ ] Prevent host crash from unknown network events while client connects
 
-### 🟡 Essential UX Features
-- [ ] **In-game text UI** — overlay showing: session state, peer name, latency. Renders during lifecycle canary tick. Use game's text system or simple D2D overlay.
-- [ ] **Manual lobby creation** — keybind to create/join lobby instead of auto on init. Host presses a key to create, client presses a key to join.
-- [ ] **Manual spawn trigger** — keybind (currently F5, but should be a dedicated key like F6 or F7) that attempts spawn only when explicitly pressed.
-- [ ] **Lobby browser** — in-game text list showing discovered lobbies (name, player count).
+### 🟡 Join flow & in-game UI (Seamless Co-op style)
+Goal: host and client find and join each other from inside the game, no ini editing, modelled on
+Elden Ring Seamless Co-op (session password + in-game items/menu, players stay in one persistent
+world session instead of per-boss summons).
+- [ ] **Session settings in one place** — `sekiro_coop.ini` keeps defaults; in-game screen edits
+      them: display name, session password, mode (`coop` / `pvp`), host address / Steam lobby.
+- [ ] **Host / join from the game** — host opens a session (password-protected); client sees it
+      (Steam lobby list filtered by password, or direct IP) and joins. Replaces auto-host on start
+      and the F6/F7 debug keys. Optionally bind to an in-game item use (an idol rest or a custom
+      "Dragon's Tally Board"-style item) the way Seamless Co-op uses its Effigy/Fingers.
+- [ ] **Leave / kick** — either side ends the session cleanly; avatar hides and is removed.
+- [ ] **In-game overlay** — session state, peer name, ping, mode; peer name over the avatar
+      (fixes the `FDP_MenuText(331101)` placeholder).
+- [ ] **Mode agreement** — host's `mode` is authoritative and sent in the handshake; client
+      adopts it (today both sides read their own ini).
+- [ ] **Per-client save separation** — each player keeps their own progress; two instances on one
+      PC must not autosave over the same slot.
 
 ### 🟢 Spawn Investigation
 - [x] **Located spawn function** — `FUN_140a4c910` (RVA `0xA4C910`) is the engine spawn fn
@@ -54,11 +66,12 @@ Still true from live testing (2026-07-17):
 - [x] **Find the player creator** — `FUN_140a49460(WorldChrMan, kind, PlayerSpec*)` (FACTS §4d); the connection/Steam route is no longer on the critical path
 - [x] **E1: create one player (live, bounded)** — PASSED (2026-10-01). Slot 1 non-null, stable 60s+, no crashes.
 - [x] **E3: movement relay (live, bounded)** — PASSED (2026-10-09). Remote player mirrors local player's path via Type-1 state packet relay (`sekiro_1_06_state_relay`).
-- [ ] **E2: place, setup model, and render** — wired native `PlayerIns` vtable[9] (`FUN_140a2c2b0`, RVA `0xA2C2B0`) to allocate `+0x2150`, configure tasks, and trigger draw registration. Ready for live test.
+- [x] **E2: place and render** — DONE (2026-10-17). Avatar created as an NPC player, body draw enabled via the asm draw entity setter; animations relayed (type 0x18); debug clone offset removed (FACTS §4g).
+- [x] **PvP basics** — lock-on and hits work with the avatar on team 6 plus a collision listener; HP/posture mirrored to the avatar. Two-instance verified 2026-10-18.
 - [ ] Test with real Steam SDK DLL (not CODEX emulator) — may initialize netplayer differently
 
 ### ⚙ Tech Debt
-- [ ] `mod_runtime.cpp` is 949 lines — approaching 1000-line ceiling
+- [ ] `sekiro_1_06_player_factory.cpp` is 999 lines — split (trigger experiments vs. avatar lifecycle)
 - [ ] `sekiro_1_06_lifecycle_hook.cpp` is 555 lines — F5 handler could be split out
 - [ ] Remove unused prologue arrays from dispatch_canary.cpp (check_prologue skipped)
 - [ ] Log rotation — current hardcoded path floods single file

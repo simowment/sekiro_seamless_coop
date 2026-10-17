@@ -1,6 +1,7 @@
 #include "sekiro_1_06_player_factory.hpp"
 
 #include "module_directory.hpp"
+#include "game_mode.hpp"
 #include "sekiro_1_06_state_relay.hpp"
 
 #include <array>
@@ -62,6 +63,19 @@ constexpr std::uintptr_t kAsmDrawEntityFlagsOffset = 0x840;  // in the asm draw 
 constexpr std::uintptr_t kAsmModelDrawEntityVtableRva = 0x2B4AF20;
 constexpr std::uintptr_t kSetDrawEnabledSlot = 0xF0;       // asm draw entity vtable slot
 constexpr std::uintptr_t kSetDrawEnabledRva = 0xF15D50;    // FUN_140f15d50(entity, bool)
+// Collision listener: ChrCtrl construction (FUN_1407e1030) creates it only for the local player.
+constexpr std::uintptr_t kEngineHeapGlobalRva = 0x3D9CE18;  // heap passed to the engine allocator
+constexpr std::uintptr_t kEngineAllocRva = 0x19DE730;       // FUN_1419de730(size, align, heap)
+constexpr std::uintptr_t kCollisionListenerCtorRva = 0xBCFDB0;  // CSChrCollisionListner ctor
+constexpr std::uintptr_t kRegisterListenerRva = 0x9534C0;   // FUN_1409534c0(ragdoll, listener, -1)
+constexpr std::uintptr_t kChrCtrlOffset = 0x50;             // in ChrIns; PlayerCtrl*
+constexpr std::uintptr_t kCtrlRagdollOffset = 0x28;         // in ChrCtrl; FrpgRagdollIns*
+constexpr std::uintptr_t kCtrlCollisionListenerOffset = 0x30;  // in ChrCtrl
+constexpr std::size_t kCollisionListenerSize = 8;
+// Team type (ChrIns+0x74). Hostility comes from a team-pair table (0x143b0caa0); team 6, the
+// ordinary enemy team, is hostile to the local player's team 1, so it can be locked on to.
+constexpr std::uintptr_t kTeamTypeOffset = 0x74;
+constexpr std::int32_t kPvpTeamType = 6;
 constexpr std::uintptr_t kModulesOffset = 0x1FF8;         // in ChrIns
 constexpr std::uintptr_t kPhysicsModuleOffset = 0x68;     // in the modules block
 constexpr std::uintptr_t kPhysicsYawOffset = 0x74;        // in the physics module (f32)
@@ -105,6 +119,15 @@ constexpr Prologue kRegisterDrawPrologue = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 
                                             0x24, 0x10, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x48,
                                             0x8B, 0x81, 0xF8, 0x1F, 0x00, 0x00, 0x48, 0x8B};
 
+constexpr Prologue kEngineAllocPrologue = {0x49, 0x8B, 0x00, 0x4D, 0x8B, 0xC8, 0x4C, 0x8B,
+                                           0xC2, 0x48, 0x8B, 0xD1, 0x49, 0x8B, 0xC9, 0x48,
+                                           0xFF, 0x60, 0x50, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC};
+constexpr Prologue kCollisionListenerCtorPrologue = {0x48, 0x89, 0x4C, 0x24, 0x08, 0x48, 0x83, 0xEC,
+                                                     0x18, 0x48, 0xC7, 0x04, 0x24, 0xFE, 0xFF, 0xFF,
+                                                     0xFF, 0x48, 0x8D, 0x05, 0x48, 0x25, 0xE0, 0x01};
+constexpr Prologue kRegisterListenerPrologue = {0x48, 0x85, 0xD2, 0x0F, 0x84, 0xD0, 0x00, 0x00,
+                                                0x00, 0x53, 0x55, 0x41, 0x56, 0x48, 0x83, 0xEC,
+                                                0x20, 0x48, 0x8B, 0x05, 0x68, 0xA1, 0x41, 0x03};
 constexpr Prologue kSerializeEquipPrologue = {0x40, 0x53, 0x55, 0x48, 0x83, 0xEC, 0x28, 0x48,
                                               0x8B, 0xDA, 0x48, 0x8B, 0xE9, 0x48, 0x85, 0xD2,
                                               0x75, 0x09, 0x32, 0xC0, 0x48, 0x83, 0xC4, 0x28};
@@ -137,6 +160,9 @@ using InitPlayerFn = void (*)(std::uintptr_t player);
 using SetPlayerIdFn = void (*)(std::uintptr_t player, std::int32_t id);
 using EquipRecordFn = std::uint64_t (*)(std::uintptr_t game_data, void* record);
 using SetDrawEnabledFn = void (*)(std::uintptr_t entity, bool enabled);
+using EngineAllocFn = void* (*)(std::size_t size, std::size_t alignment, void* heap);
+using ConstructFn = void* (*)(void* self);
+using RegisterListenerFn = void (*)(std::uintptr_t ragdoll, void* listener, std::int32_t index);
 using MakeKeyFn = void* (*)(void* key_holder);
 using SetTransformFn = void (*)(std::uintptr_t player, const float* position,
                                 const float* rotation, std::uint8_t flag);
@@ -258,6 +284,10 @@ bool check_world(Report& report, Context& context) noexcept {
                      {"SetPlayerId", kSetPlayerIdRva, &kSetPlayerIdPrologue},
                      {"RegisterDraw", kRegisterDrawRva, &kRegisterDrawPrologue},
                      {"MakeKey", kMakeKeyRva, &kMakeKeyPrologue},
+                     {"EngineAlloc", kEngineAllocRva, &kEngineAllocPrologue},
+                     {"CollisionListenerCtor", kCollisionListenerCtorRva,
+                      &kCollisionListenerCtorPrologue},
+                     {"RegisterListener", kRegisterListenerRva, &kRegisterListenerPrologue},
                      {"SerializeEquip", kSerializeEquipRva, &kSerializeEquipPrologue},
                      {"ApplyEquip", kApplyEquipRva, &kApplyEquipPrologue}};
     for (const auto& function : functions) {
@@ -428,9 +458,32 @@ bool call_raised(Report& report, const char* stage, const CallOutcome& outcome) 
     return true;
 }
 
-CallOutcome call_set_draw_enabled(std::uintptr_t function, std::uintptr_t entity) noexcept {
+CallOutcome call_engine_alloc(std::uintptr_t function, std::size_t size, void* heap) noexcept {
     CallOutcome outcome;
-    SEKIRO_GUARDED_CALL(outcome, reinterpret_cast<SetDrawEnabledFn>(function)(entity, true));
+    SEKIRO_GUARDED_CALL(outcome, outcome.value = reinterpret_cast<std::uintptr_t>(
+                                     reinterpret_cast<EngineAllocFn>(function)(size, size, heap)));
+    return outcome;
+}
+
+CallOutcome call_construct(std::uintptr_t function, std::uintptr_t object) noexcept {
+    CallOutcome outcome;
+    SEKIRO_GUARDED_CALL(outcome, reinterpret_cast<ConstructFn>(function)(
+                                     reinterpret_cast<void*>(object)));
+    return outcome;
+}
+
+CallOutcome call_register_listener(std::uintptr_t function, std::uintptr_t ragdoll,
+                                   std::uintptr_t listener) noexcept {
+    CallOutcome outcome;
+    SEKIRO_GUARDED_CALL(outcome, reinterpret_cast<RegisterListenerFn>(function)(
+                                     ragdoll, reinterpret_cast<void*>(listener), -1));
+    return outcome;
+}
+
+CallOutcome call_set_draw_enabled(std::uintptr_t function, std::uintptr_t entity,
+                                  bool enabled) noexcept {
+    CallOutcome outcome;
+    SEKIRO_GUARDED_CALL(outcome, reinterpret_cast<SetDrawEnabledFn>(function)(entity, enabled));
     return outcome;
 }
 
@@ -473,6 +526,7 @@ bool copy_equipment_via_engine(Report& report, const Context& context, std::uint
 
 std::atomic<bool> g_create_attempted{false};
 std::atomic<bool> g_player_initialized{false};
+std::atomic<bool> g_avatar_shown{true};
 
 void run_create(Report& report, bool use_network_session, bool as_npc_player) noexcept {
     Context context;
@@ -557,7 +611,7 @@ void run_create(Report& report, bool use_network_session, bool as_npc_player) no
 // (bit 0 of entity+0x840), so FUN_140f14a70 never submits its parts. The engine's own setter is
 // the entity's vtable slot 0xF0 (FUN_140f15d50: bit 0 = argument); calling it with 1 makes the
 // body render. The entity is ChrAsmModel (PlayerIns+0x2150) + 0x10.
-bool enable_body_draw(Report& report, const Context& context, std::uintptr_t player) noexcept {
+bool set_body_draw(Report& report, const Context& context, std::uintptr_t player, bool shown) noexcept {
     std::uintptr_t asm_model = 0, entity = 0, entity_vtable = 0, setter = 0;
     if (!read_value(player + kChrAsmModelOffset, asm_model) || asm_model == 0 ||
         !read_value(asm_model + kAsmDrawEntityOffset, entity) || entity == 0 ||
@@ -568,12 +622,52 @@ bool enable_body_draw(Report& report, const Context& context, std::uintptr_t pla
         fail(report, "draw", "asm draw entity guard failed");
         return false;
     }
-    const CallOutcome outcome = call_set_draw_enabled(setter, entity);
+    const CallOutcome outcome = call_set_draw_enabled(setter, entity, shown);
     if (call_raised(report, "set_draw_enabled", outcome)) return false;
     std::uint32_t flags = 0;
     read_value(entity + kAsmDrawEntityFlagsOffset, flags);
     report.flag("body_draw_enabled", (flags & 1U) != 0);
-    return (flags & 1U) != 0;
+    return ((flags & 1U) != 0) == shown;
+}
+
+// The body collision listener (CSChrCollisionListner at ChrCtrl+0x30) is created by ChrCtrl
+// construction (FUN_1407e1030) only for the local player, so a created player has none: other
+// characters pass through it and attacks never connect. Do what that branch does: allocate the
+// listener from the engine heap, construct it, store it and register it on every ragdoll body.
+bool attach_collision_listener(Report& report, const Context& context,
+                               std::uintptr_t player) noexcept {
+    std::uintptr_t ctrl = 0, ragdoll = 0, existing = 0, heap = 0;
+    if (!read_value(player + kChrCtrlOffset, ctrl) || ctrl == 0 ||
+        !read_value(ctrl + kCtrlRagdollOffset, ragdoll) || ragdoll == 0 ||
+        !read_value(ctrl + kCtrlCollisionListenerOffset, existing) ||
+        !read_value(context.base + kEngineHeapGlobalRva, heap) || heap == 0) {
+        fail(report, "collision", "ChrCtrl, ragdoll or engine heap unreadable");
+        return false;
+    }
+    if (existing != 0) {
+        report.flag("collision_listener_existed", true);
+        return true;
+    }
+    const CallOutcome allocated = call_engine_alloc(context.base + kEngineAllocRva,
+                                                    kCollisionListenerSize,
+                                                    reinterpret_cast<void*>(heap));
+    if (call_raised(report, "collision_alloc", allocated)) return false;
+    if (allocated.value == 0) {
+        fail(report, "collision", "engine allocation failed");
+        return false;
+    }
+    const CallOutcome constructed =
+        call_construct(context.base + kCollisionListenerCtorRva, allocated.value);
+    if (call_raised(report, "collision_ctor", constructed)) return false;
+    if (!write_value(ctrl + kCtrlCollisionListenerOffset, allocated.value)) {
+        fail(report, "collision", "listener store failed");
+        return false;
+    }
+    const CallOutcome registered =
+        call_register_listener(context.base + kRegisterListenerRva, ragdoll, allocated.value);
+    if (call_raised(report, "collision_register", registered)) return false;
+    report.flag("collision_listener_attached", true);
+    return true;
 }
 
 void run_place(Report& report, float offset_x, float offset_z) noexcept {
@@ -636,7 +730,8 @@ void run_place(Report& report, float offset_x, float offset_z) noexcept {
         }
         const CallOutcome initialized = call_init_player(context.base + kInitPlayerRva, player);
         if (call_raised(report, "init", initialized)) return;
-        if (!enable_body_draw(report, context, player)) return;
+        if (!set_body_draw(report, context, player, true)) return;
+        if (!attach_collision_listener(report, context, player)) return;
         g_player_initialized.store(true);
     }
 
@@ -677,6 +772,15 @@ void report_relay_stats(Report& report) {
         by_type += std::to_string(type) + ':' + std::to_string(calls[type]);
     }
     report.text("relay_receive_types", by_type);
+    report.number("relay_hits_captured", static_cast<long long>(stats.hits_captured));
+    std::string sends;
+    const auto sent = state_relay::local_sends_by_type();
+    for (std::size_t type = 0; type < sent.size(); ++type) {
+        if (sent[type] == 0) continue;
+        if (!sends.empty()) sends += ' ';
+        sends += std::to_string(type) + ':' + std::to_string(sent[type]);
+    }
+    report.text("relay_local_send_types", sends);
 }
 
 // Experiment E3: feed the local player's own type-1 state packets to the created player,
@@ -724,7 +828,10 @@ void write_report(const wchar_t* directory, Action action, const Report& report)
     if (action == Action::create) name = L"sekiro_coop_e1_create.json";
     if (action == Action::place) name = L"sekiro_coop_e2_place.json";
     if (action == Action::relay) name = L"sekiro_coop_e3_relay.json";
-    if (action == Action::relay_status) name = L"sekiro_coop_e3_relay_status.json";
+    // Status is per process: two game instances can share one install directory.
+    static const std::wstring s_status_name =
+        L"sekiro_coop_e3_relay_status_" + std::to_wstring(GetCurrentProcessId()) + L".json";
+    if (action == Action::relay_status) name = s_status_name.c_str();
     const std::wstring path = std::wstring(directory) + L"\\" + name;
     std::ofstream stream(path, std::ios::binary | std::ios::trunc);
     if (stream) stream << report.json();
@@ -732,6 +839,8 @@ void write_report(const wchar_t* directory, Action action, const Report& report)
 }
 
 }  // namespace
+
+void set_remote_avatar_shown(bool shown) noexcept { g_avatar_shown.store(shown); }
 
 bool ensure_remote_avatar() noexcept {
     Report report;
@@ -775,11 +884,13 @@ void poll_trigger_files() noexcept {
                       directory + L"sekiro_coop_e1_create.trigger",
                       directory + L"sekiro_coop_e2_place.trigger",
                       directory + L"sekiro_coop_e3_relay.trigger",
-                      directory + L"sekiro_coop_e3_relay_status.trigger"};
+                      directory + L"sekiro_coop_e3_relay_status_" +
+                          std::to_wstring(GetCurrentProcessId()) + L".trigger"};
     }
 
-    // The engine clears the body's draw flag again while it processes the placement request
-    // (PlayerIns+0x1AF5); re-enable it whenever it is off.
+    // Keep the body's draw flag in the requested state: the engine clears it again while it
+    // processes the placement request (PlayerIns+0x1AF5), and the runtime hides the avatar while
+    // no peer is connected.
     if (g_player_initialized.load()) {
         Report draw_report;
         Context draw_context;
@@ -789,9 +900,22 @@ void poll_trigger_files() noexcept {
             if (read_value(draw_context.created_player + kChrAsmModelOffset, asm_model) &&
                 asm_model != 0 && read_value(asm_model + kAsmDrawEntityOffset, entity) &&
                 entity != 0 && read_value(entity + kAsmDrawEntityFlagsOffset, flags) &&
-                (flags & 1U) == 0) {
-                enable_body_draw(draw_report, draw_context, draw_context.created_player);
+                ((flags & 1U) != 0) != g_avatar_shown.load()) {
+                set_body_draw(draw_report, draw_context, draw_context.created_player,
+                              g_avatar_shown.load());
             }
+        }
+    }
+
+    // PvP: keep the avatar on a hostile team (the engine re-derives ChrIns+0x74 on some events).
+    if (g_player_initialized.load() && game_mode() == GameMode::pvp) {
+        Report team_report;
+        Context team_context;
+        std::int32_t team = 0;
+        if (check_world(team_report, team_context) && team_context.created_player != 0 &&
+            read_value(team_context.created_player + kTeamTypeOffset, team) &&
+            team != kPvpTeamType) {
+            write_value(team_context.created_player + kTeamTypeOffset, kPvpTeamType);
         }
     }
 
