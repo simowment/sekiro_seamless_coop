@@ -57,6 +57,10 @@ bool attach_remote(std::uintptr_t remote_player) noexcept;
 // Game thread. Re-attach the tap when the engine has recreated the local player (death, load).
 void maintain(std::uintptr_t local_player) noexcept;
 
+// Game thread. The remote player is gone (the engine destroyed it): forget its session without
+// touching it, so a new avatar can be attached.
+void forget_remote() noexcept;
+
 // Game thread. Restore the original vtables of objects still carrying ours.
 void detach_all() noexcept;
 
@@ -72,6 +76,10 @@ void push_outbound(const StatePacket& packet) noexcept;
 void push_inbound(const StatePacket& packet) noexcept;
 
 [[nodiscard]] Stats stats() noexcept;
+// Any thread. True while state messages from the peer are queued for the remote player.
+[[nodiscard]] bool has_inbound_state() noexcept;
+// Any thread. World position (x, y, z) carried by the newest queued state message from the peer.
+bool latest_inbound_position(float (&position)[3]) noexcept;
 // Number of remote receive calls per message type (index < kTypeCount).
 inline constexpr std::size_t kTypeCount = 0x4E;
 [[nodiscard]] std::array<std::uint64_t, kTypeCount> receive_calls_by_type() noexcept;

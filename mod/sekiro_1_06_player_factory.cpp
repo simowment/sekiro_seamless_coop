@@ -1,6 +1,6 @@
 #include "sekiro_1_06_player_factory.hpp"
 
-#include "module_directory.hpp"
+#include "sekiro_1_06_player_factory_internal.hpp"
 #include "game_mode.hpp"
 #include "sekiro_1_06_state_relay.hpp"
 
@@ -21,7 +21,7 @@
 // tools/ghidra_export.ps1). Nothing is used without the guards in check_world().
 
 namespace sekiro106::player_factory {
-namespace {
+namespace detail {
 
 constexpr std::uintptr_t kWorldChrManGlobalRva = 0x3D7A1E0;
 constexpr std::uintptr_t kSlabGlobalRva = 0x3D5AAC0;
@@ -75,6 +75,8 @@ constexpr std::size_t kCollisionListenerSize = 8;
 // Team type (ChrIns+0x74). Hostility comes from a team-pair table (0x143b0caa0); team 6, the
 // ordinary enemy team, is hostile to the local player's team 1, so it can be locked on to.
 constexpr std::uintptr_t kTeamTypeOffset = 0x74;
+constexpr std::uintptr_t kGroundHitOffset = 0x1AE8;     // in ChrIns; collision part stood on, or 0
+constexpr unsigned long long kWorldSettleMs = 3000;
 constexpr std::int32_t kPvpTeamType = 6;
 constexpr std::uintptr_t kModulesOffset = 0x1FF8;         // in ChrIns
 constexpr std::uintptr_t kPhysicsModuleOffset = 0x68;     // in the modules block
@@ -87,9 +89,7 @@ constexpr std::int32_t kE1PlayerKind = 1;
 constexpr std::int8_t kE2ActivateFlag = 1;                // 1 for kind 1, 3 for kind 2 in the consumer
 constexpr std::uint32_t kNetworkPlayerControllerType = 2;  // PlayerSpec.type: network-driven player
 constexpr std::int32_t kE1PlayerSlot = 1;
-constexpr float kE2OffsetRight = 2.0f;                    // metres along +x from the local player
 
-constexpr unsigned long long kPollIntervalMs = 500;
 constexpr std::size_t kPrologueLength = 24;
 using Prologue = std::array<std::uint8_t, kPrologueLength>;
 
@@ -167,61 +167,7 @@ using MakeKeyFn = void* (*)(void* key_holder);
 using SetTransformFn = void (*)(std::uintptr_t player, const float* position,
                                 const float* rotation, std::uint8_t flag);
 
-enum class Action { check, create, place, relay, relay_status };
 
-class Report {
-public:
-    void text(const char* key, const std::string& value) { field(key, "\"" + value + "\""); }
-    void number(const char* key, long long value) { field(key, std::to_string(value)); }
-    void flag(const char* key, bool value) { field(key, value ? "true" : "false"); }
-    void real(const char* key, float value) {
-        char buffer[32];
-        std::snprintf(buffer, sizeof(buffer), "%.3f", static_cast<double>(value));
-        field(key, buffer);
-    }
-    void address(const char* key, std::uint64_t value) {
-        char buffer[32];
-        std::snprintf(buffer, sizeof(buffer), "\"0x%llX\"", static_cast<unsigned long long>(value));
-        field(key, buffer);
-    }
-    [[nodiscard]] std::string json() const { return "{\n" + body_ + "\n}\n"; }
-
-private:
-    void field(const char* key, const std::string& value) {
-        if (!body_.empty()) body_ += ",\n";
-        body_ += std::string("  \"") + key + "\": " + value;
-    }
-    std::string body_;
-};
-
-// Everything the actions need; filled by check_world().
-struct Context {
-    std::uintptr_t base = 0;
-    std::uintptr_t world = 0;
-    std::uintptr_t local_player = 0;
-    std::uintptr_t slot_array = 0;
-    std::uintptr_t game_data = 0;        // slab slot for expected_slot; 0 when no free slot
-    std::uintptr_t session_context = 0;
-    std::uintptr_t created_player = 0;   // ChrIns* in kE1PlayerSlot, or 0
-    std::int32_t slot_count = 0;
-    std::int32_t expected_slot = -1;     // first free slot >= 1, or -1
-};
-
-template <typename T>
-bool read_value(std::uintptr_t address, T& out) noexcept {
-    SIZE_T read = 0;
-    return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(address), &out,
-                             sizeof(T), &read) != 0 &&
-           read == sizeof(T);
-}
-
-template <typename T>
-bool write_value(std::uintptr_t address, const T& value) noexcept {
-    SIZE_T written = 0;
-    return WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<LPVOID>(address), &value,
-                              sizeof(T), &written) != 0 &&
-           written == sizeof(T);
-}
 
 bool prologue_matches(std::uintptr_t address, const Prologue& expected) noexcept {
     Prologue actual{};
@@ -241,10 +187,6 @@ bool fail(Report& report, const char* stage, const std::string& message) {
 std::uintptr_t slot_entry(const Context& context, std::int32_t index) noexcept {
     return context.slot_array + static_cast<std::uintptr_t>(index) * kPlayerSlotStride;
 }
-
-struct Transform {
-    float x = 0, y = 0, z = 0, yaw = 0;
-};
 
 bool read_transform(std::uintptr_t chr, Transform& out) noexcept {
     std::uintptr_t modules = 0;
@@ -526,6 +468,10 @@ bool copy_equipment_via_engine(Report& report, const Context& context, std::uint
 
 std::atomic<bool> g_create_attempted{false};
 std::atomic<bool> g_player_initialized{false};
+// Game thread only: the avatar this module created and the world it was created in.
+std::uintptr_t g_avatar = 0;
+std::uintptr_t g_settling_local_player = 0;
+unsigned long long g_settling_since_ms = 0;
 std::atomic<bool> g_avatar_shown{true};
 
 void run_create(Report& report, bool use_network_session, bool as_npc_player) noexcept {
@@ -670,7 +616,8 @@ bool attach_collision_listener(Report& report, const Context& context,
     return true;
 }
 
-void run_place(Report& report, float offset_x, float offset_z) noexcept {
+void run_place(Report& report, float offset_x, float offset_z,
+               const float* world_position) noexcept {
     Context context;
     if (!check_world(report, context)) return;
     const std::uintptr_t player = context.created_player;
@@ -736,7 +683,12 @@ void run_place(Report& report, float offset_x, float offset_z) noexcept {
     }
 
     // The engine reads these with MOVDQA, which faults unless they are 16-byte aligned.
-    alignas(16) const float position[4] = {local.x + offset_x, local.y, local.z + offset_z, 1.0f};
+    alignas(16) float position[4] = {local.x + offset_x, local.y, local.z + offset_z, 1.0f};
+    if (world_position != nullptr) {
+        position[0] = world_position[0];
+        position[1] = world_position[1];
+        position[2] = world_position[2];
+    }
     alignas(16) const float rotation[4] = {0.0f, local.yaw, 0.0f, 1.0f};
     const CallOutcome placed =
         call_set_transform(context.base + kSetTransformRva, player, position, rotation);
@@ -756,138 +708,73 @@ void run_place(Report& report, float offset_x, float offset_z) noexcept {
     report.flag("ok", true);
 }
 
-void report_relay_stats(Report& report) {
-    const state_relay::Stats stats = state_relay::stats();
-    report.flag("relay_local_attached", stats.local_attached);
-    report.flag("relay_remote_attached", stats.remote_attached);
-    report.number("relay_tapped", static_cast<long long>(stats.tapped));
-    report.number("relay_fed", static_cast<long long>(stats.fed));
-    report.number("relay_receive_calls", static_cast<long long>(stats.receive_calls));
-    report.number("relay_dropped", static_cast<long long>(stats.dropped));
-    std::string by_type;
-    const auto calls = state_relay::receive_calls_by_type();
-    for (std::size_t type = 0; type < calls.size(); ++type) {
-        if (calls[type] == 0) continue;
-        if (!by_type.empty()) by_type += ' ';
-        by_type += std::to_string(type) + ':' + std::to_string(calls[type]);
-    }
-    report.text("relay_receive_types", by_type);
-    report.number("relay_hits_captured", static_cast<long long>(stats.hits_captured));
-    std::string sends;
-    const auto sent = state_relay::local_sends_by_type();
-    for (std::size_t type = 0; type < sent.size(); ++type) {
-        if (sent[type] == 0) continue;
-        if (!sends.empty()) sends += ' ';
-        sends += std::to_string(type) + ':' + std::to_string(sent[type]);
-    }
-    report.text("relay_local_send_types", sends);
-}
+}  // namespace detail
 
-// Experiment E3: feed the local player's own type-1 state packets to the created player,
-// `delay_ms` later and `offset_x` metres to the side. Success = the created player mirrors the
-// local player's movement and animation.
-void run_relay(Report& report, std::uint32_t delay_ms, float offset_x) noexcept {
-    Context context;
-    if (!check_world(report, context)) return;
-    if (context.created_player == 0) {
-        fail(report, "relay", "no player in the E1 slot; run create first");
-        return;
-    }
-    state_relay::set_loopback(true, delay_ms, offset_x);
-    if (!state_relay::attach_local(context.local_player)) {
-        fail(report, "relay", "local player session is not a PlayerDebugSession");
-        return;
-    }
-    if (!state_relay::attach_remote(context.created_player)) {
-        fail(report, "relay", "created player is not fed by its own PlayerDebugSession");
-        return;
-    }
-    report.number("delay_ms", delay_ms);
-    report.real("offset_x", offset_x);
-    report_relay_stats(report);
-    report.text("stage", "relay_attached");
-    report.flag("ok", true);
-}
-
-void run_relay_status(Report& report) noexcept {
-    Context context;
-    if (!check_world(report, context)) return;
-    Transform local;
-    if (read_transform(context.local_player, local)) report_transform(report, "local", local);
-    Transform remote;
-    if (context.created_player != 0 && read_transform(context.created_player, remote)) {
-        report_transform(report, "remote", remote);
-    }
-    report_relay_stats(report);
-    report.text("stage", "relay_status");
-    report.flag("ok", true);
-}
-
-void write_report(const wchar_t* directory, Action action, const Report& report) noexcept {
-    const wchar_t* name = L"sekiro_coop_e1_check.json";
-    if (action == Action::create) name = L"sekiro_coop_e1_create.json";
-    if (action == Action::place) name = L"sekiro_coop_e2_place.json";
-    if (action == Action::relay) name = L"sekiro_coop_e3_relay.json";
-    // Status is per process: two game instances can share one install directory.
-    static const std::wstring s_status_name =
-        L"sekiro_coop_e3_relay_status_" + std::to_wstring(GetCurrentProcessId()) + L".json";
-    if (action == Action::relay_status) name = s_status_name.c_str();
-    const std::wstring path = std::wstring(directory) + L"\\" + name;
-    std::ofstream stream(path, std::ios::binary | std::ios::trunc);
-    if (stream) stream << report.json();
-    OutputDebugStringA("[sekiro_coop] player factory report written\n");
-}
-
-}  // namespace
+using namespace detail;
 
 void set_remote_avatar_shown(bool shown) noexcept { g_avatar_shown.store(shown); }
+
+// True once the local player has existed and stood on ground for kWorldSettleMs. An avatar
+// created while the map is still loading never activates (draw mode -2, no ground contact).
+bool world_settled(const Context& context) noexcept {
+    const unsigned long long now = GetTickCount64();
+    if (context.local_player != g_settling_local_player) {
+        g_settling_local_player = context.local_player;
+        g_settling_since_ms = now;
+    }
+    std::uintptr_t ground = 0;
+    if (!read_value(context.local_player + kGroundHitOffset, ground) || ground == 0) {
+        g_settling_since_ms = now;
+        return false;
+    }
+    return now - g_settling_since_ms >= kWorldSettleMs;
+}
 
 bool ensure_remote_avatar() noexcept {
     Report report;
     Context context;
     if (!check_world(report, context)) return false;
+    // The engine destroyed or replaced the avatar (area reload): start over with a new one.
+    if (g_avatar != 0 && context.created_player != g_avatar) {
+        g_avatar = 0;
+        g_create_attempted.store(false);
+        g_player_initialized.store(false);
+        state_relay::forget_remote();
+    }
+    if (!world_settled(context)) return false;
+    // Send our own state from now on: the peer creates its avatar of us only once it has data.
+    state_relay::set_loopback(false, 0, 0.0f);
+    if (!state_relay::stats().local_attached && !state_relay::attach_local(context.local_player)) {
+        return false;
+    }
     if (context.created_player == 0) {
-        if (g_create_attempted.load()) return false;
+        // An avatar created before the peer's first state message never starts updating (its
+        // NetworkManipulator stays idle, draw mode -2), so wait for that message.
+        if (g_create_attempted.load() || !state_relay::has_inbound_state()) return false;
         Report create_report;
         run_create(create_report, false, true);
         context = Context{};
         if (!check_world(report, context) || context.created_player == 0) return false;
+        g_avatar = context.created_player;
     }
     if (!g_player_initialized.load()) {
         Report place_report;
-        run_place(place_report, kE2OffsetRight, 0.0f);
+        // Place it where the peer actually is: a spot beside the local player can be inside
+        // scenery (e.g. the Sculptor's Idol at a fresh load), and the engine then never completes
+        // the placement request (PlayerIns+0x1AF5), leaving the avatar inactive.
+        float peer_position[3] = {};
+        if (!state_relay::latest_inbound_position(peer_position)) return false;
+        run_place(place_report, 0.0f, 0.0f, peer_position);
         if (!g_player_initialized.load()) return false;
     }
-    state_relay::set_loopback(false, 0, 0.0f);
-    const state_relay::Stats relay = state_relay::stats();
-    if (!relay.local_attached && !state_relay::attach_local(context.local_player)) return false;
-    if (!relay.remote_attached && !state_relay::attach_remote(context.created_player)) return false;
+    if (!state_relay::stats().remote_attached &&
+        !state_relay::attach_remote(context.created_player)) {
+        return false;
+    }
     return true;
 }
 
-void poll_trigger_files() noexcept {
-    static unsigned long long s_next_poll_ms = 0;
-    const unsigned long long now = GetTickCount64();
-    if (now < s_next_poll_ms) return;
-    s_next_poll_ms = now + kPollIntervalMs;
-
-    // Resolved once so the 500 ms poll allocates nothing.
-    static wchar_t s_directory[MAX_PATH];
-    static std::array<std::wstring, 5> s_triggers;
-    if (s_triggers[0].empty()) {
-        if (!module_directory(reinterpret_cast<const void*>(&poll_trigger_files), s_directory,
-                              MAX_PATH)) {
-            return;
-        }
-        const std::wstring directory = std::wstring(s_directory) + L"\\";
-        s_triggers = {directory + L"sekiro_coop_e1_check.trigger",
-                      directory + L"sekiro_coop_e1_create.trigger",
-                      directory + L"sekiro_coop_e2_place.trigger",
-                      directory + L"sekiro_coop_e3_relay.trigger",
-                      directory + L"sekiro_coop_e3_relay_status_" +
-                          std::to_wstring(GetCurrentProcessId()) + L".trigger"};
-    }
-
+void detail::maintain_remote_avatar() noexcept {
     // Keep the body's draw flag in the requested state: the engine clears it again while it
     // processes the placement request (PlayerIns+0x1AF5), and the runtime hides the avatar while
     // no peer is connected.
@@ -928,71 +815,6 @@ void poll_trigger_files() noexcept {
             read_value(world + kLocalPlayerOffset, local_player)) {
             state_relay::maintain(local_player);
         }
-    }
-
-    for (const Action action : {Action::check, Action::create, Action::place, Action::relay,
-                                Action::relay_status}) {
-        const std::wstring& trigger = s_triggers[static_cast<std::size_t>(action)];
-        if (GetFileAttributesW(trigger.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
-
-        // The place trigger may carry "<dx> <dz>" (metres from the local player).
-        float offset_x = kE2OffsetRight;
-        float offset_z = 0.0f;
-        bool use_network_session = false;
-        bool as_npc_player = false;
-        if (action == Action::create) {
-            char text[16] = {};
-            std::ifstream trigger_file(trigger, std::ios::binary);
-            trigger_file.read(text, sizeof(text) - 1);
-            use_network_session = std::strncmp(text, "net", 3) == 0;
-            as_npc_player = !use_network_session;
-        }
-        std::uint32_t relay_delay_ms = 1000;
-        float relay_offset_x = kE2OffsetRight;
-        if (action == Action::relay) {
-            char text[64] = {};
-            std::ifstream trigger_file(trigger, std::ios::binary);
-            trigger_file.read(text, sizeof(text) - 1);
-            char* cursor = text;
-            const unsigned long delay = std::strtoul(cursor, &cursor, 10);
-            char* after_first = cursor;
-            const float offset = std::strtof(cursor, &cursor);
-            if (after_first != text) relay_delay_ms = static_cast<std::uint32_t>(delay);
-            if (cursor != after_first) relay_offset_x = offset;
-        }
-        if (action == Action::place) {
-            char text[64] = {};
-            std::ifstream trigger_file(trigger, std::ios::binary);
-            trigger_file.read(text, sizeof(text) - 1);
-            char* cursor = text;
-            const float first = std::strtof(cursor, &cursor);
-            char* after_first = cursor;
-            const float second = std::strtof(cursor, &cursor);
-            if (after_first != text && cursor != after_first) {
-                offset_x = first;
-                offset_z = second;
-            }
-        }
-        DeleteFileW(trigger.c_str());
-
-        Report report;
-        if (action == Action::check) {
-            Context context;
-            if (check_world(report, context)) {
-                report.text("stage", "check_passed");
-                report.flag("ok", true);
-            }
-        } else if (action == Action::create) {
-            run_create(report, use_network_session, as_npc_player);
-        } else if (action == Action::place) {
-            run_place(report, offset_x, offset_z);
-        } else if (action == Action::relay) {
-            run_relay(report, relay_delay_ms, relay_offset_x);
-        } else {
-            run_relay_status(report);
-        }
-        write_report(s_directory, action, report);
-        return;  // at most one action per poll
     }
 }
 

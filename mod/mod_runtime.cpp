@@ -87,9 +87,8 @@ std::unique_ptr<coop::SteamLobbyManager> g_lobby_manager;
 std::unique_ptr<Sekiro106LocalPlayerReader> g_local_player_reader;
 bool g_hook_installed = false;
 
-// Remote avatar: once a peer is connected the worker asks the game thread to create it, retrying
-// every kAvatarRetryIntervalTicks until it exists (it can only be created while in the world).
-std::atomic<bool> g_avatar_ready{false};
+// Remote avatar: while a peer is connected the worker asks the game thread every
+// kAvatarRetryIntervalTicks to make sure it exists; the game thread recreates it after a reload.
 std::atomic<bool> g_avatar_request_pending{false};
 std::uint32_t g_avatar_retry_cooldown = 0;
 constexpr std::uint32_t kAvatarRetryIntervalTicks = 60;  // ~1 second at 60 Hz
@@ -122,7 +121,7 @@ void pump_native_state(coop::CoopSession& session) {
 }
 
 void request_remote_avatar() {
-    if (g_avatar_ready.load() || g_avatar_request_pending.load()) return;
+    if (g_avatar_request_pending.load()) return;
     if (g_avatar_retry_cooldown > 0) {
         --g_avatar_retry_cooldown;
         return;
@@ -130,7 +129,7 @@ void request_remote_avatar() {
     g_avatar_retry_cooldown = kAvatarRetryIntervalTicks;
     g_avatar_request_pending.store(true);
     GameThreadMailbox::instance().enqueue([]() noexcept {
-        g_avatar_ready.store(sekiro106::player_factory::ensure_remote_avatar());
+        sekiro106::player_factory::ensure_remote_avatar();
         g_avatar_request_pending.store(false);
     });
 }

@@ -141,6 +141,7 @@ add_library(sekiro_coop SHARED
     mod/sekiro_1_06_local_player_reader.cpp
     mod/sekiro_1_06_peer_position.cpp
     mod/sekiro_1_06_player_factory.cpp
+    mod/sekiro_1_06_player_factory_triggers.cpp
     mod/sekiro_1_06_remote_player_writer.cpp
     mod/sekiro_1_06_state_relay.cpp
     mod/supported_build_check.cpp
@@ -179,6 +180,7 @@ add_library(sekiro_coop_test_runtime SHARED
     mod/sekiro_1_06_local_player_reader.cpp
     mod/sekiro_1_06_peer_position.cpp
     mod/sekiro_1_06_player_factory.cpp
+    mod/sekiro_1_06_player_factory_triggers.cpp
     mod/sekiro_1_06_remote_player_writer.cpp
     mod/sekiro_1_06_state_relay.cpp
     mod/supported_build_check.cpp

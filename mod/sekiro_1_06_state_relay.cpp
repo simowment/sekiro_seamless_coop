@@ -267,6 +267,14 @@ void maintain(std::uintptr_t local_player) noexcept {
     if (read_value(session, vtable) && vtable != g_local.table()) attach_local(local_player);
 }
 
+void forget_remote() noexcept {
+    std::lock_guard lock(g_mutex);
+    g_remote.object = 0;
+    g_stats.remote_attached = false;
+    g_inbound_state.clear();
+    g_inbound_behavior.clear();
+}
+
 void detach_all() noexcept {
     std::lock_guard lock(g_mutex);
     restore(g_local);
@@ -302,6 +310,20 @@ void push_outbound(const StatePacket& packet) noexcept {
 void push_inbound(const StatePacket& packet) noexcept {
     std::lock_guard lock(g_mutex);
     queue_inbound_locked(packet, 0);
+}
+
+bool has_inbound_state() noexcept {
+    std::lock_guard lock(g_mutex);
+    return !g_inbound_state.empty();
+}
+
+bool latest_inbound_position(float (&position)[3]) noexcept {
+    std::lock_guard lock(g_mutex);
+    if (g_inbound_state.empty()) return false;
+    const StatePacket& packet = g_inbound_state.back().packet;
+    if (packet.size < kPositionOffsetInPacket + sizeof(position)) return false;
+    std::memcpy(position, packet.bytes.data() + kPositionOffsetInPacket, sizeof(position));
+    return true;
 }
 
 Stats stats() noexcept {
