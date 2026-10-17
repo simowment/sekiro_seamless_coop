@@ -358,15 +358,16 @@ hook requires a separate exact-ABI canary before integration.
 Goal:
 Show one stable remote character in a controlled local two-process session.
 
-**Active plan: Option A — Full Fake-Online Spawn** (full architectural
-sketch and 5-phase breakdown live in [`docs/wiki/spawn.md`](../wiki/spawn.md)).
-The Option A approach allocates a real Wolf `c0000` ChrIns by traversing
-the engine's MSB loader and `NetPlayerMemoryManager` enqueue path, then
-hooks the resulting `NetworkModule` vtable to drive transform, animation,
-HP, posture, and inventory from peer state. Option B — the
-Frankenstein fallback (spawn an existing NPC and swap its model/animation
-pointers) — exists as a 2-3 day visual fallback if Option A stalls at
-Phase 1 (the MSB `c0000` entity-ID discovery phase).
+**Active plan: Path 1 — Force Online Mode + Dispatch Spawn** (full
+architectural sketch and 5-phase breakdown live in
+[`docs/wiki/spawn.md`](../wiki/spawn.md)). The Path 1 approach forces the
+engine's online mode by patching the two single-player gates
+(`FUN_141072fe0` and `FUN_1408e47e0`), then enqueues a type-0x32 dispatch
+event via `FUN_1408e6b50` with the net-player slot index as the entity ID.
+The per-frame update dequeues this event and calls `FUN_140a4c910` to
+create a real `c0000` ChrIns with a `NetworkModule` at +0x2038, which we
+then hook to drive transform, animation, HP, posture, and inventory from
+peer state.
 
 Work:
 

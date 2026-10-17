@@ -41,8 +41,9 @@ validation. Not built into the runtime. Never linked into the mod DLLs.
 | `sekiro_probe.ps1` | `sekiro.exe` disk image, loaded module list | Build fingerprint, expected DLLs loaded |
 | `sekiro_transform_probe.py` | Running Sekiro .text section, WorldChrMan, player transform | Build SHA-256, WorldChrMan RVA, position/yaw plausibility |
 | `sekiro_spawn_probe.py` | Running Sekiro .text section, PlayerDebugSession vtable/RTTI/singleton, proposed character slot table | Update callsite, vtable methods, RTTI name, singleton layout, sampled slot pointers and slot-zero/local comparison |
+| `sekiro_netplay_probe.py` | Net module, NexusRevolution library singleton and its Steam SessionManager, dispatch manager mode | Static findings in `analysis/notes/SEKIRO_1_06_NETPLAY_FACTS.md` (state, bound connection, Steam layer constructed or not, online mode). Run live 2026-10-13 (single-player, PID 37832): Steam layer constructed, net module offline, dispatch mode 0 |
 
-All three are **read-only** — `OpenProcess(PROCESS_VM_READ)` only, no writes.
+All of these are **read-only** — `OpenProcess(PROCESS_VM_READ)` only, no writes.
 
 #### Shared symbols (from `sekiro_transform_probe.py`)
 
@@ -92,6 +93,24 @@ Per cycle:
 
 Probes a live process read-only: module list, window state. Does **not** read
 game memory via `ReadProcessMemory`.
+
+---
+
+### Ghidra analysis wrappers
+
+| Tool | Purpose | Output |
+|------|---------|--------|
+| `ghidra_export.ps1 -Mode Export` | Decompile named functions and list references to data globals or function entries (via `GhidraHeadlessExport.java`) | `analysis/ghidra/<hash>/<OutputName>/{decompiled.c,data_xrefs.tsv}` |
+| `ghidra_export.ps1 -Mode Range` | Decompile every function in `[Start, End)` with its callers (via `GhidraDecompileRange.java`) | one `.c` file |
+| `ghidra_export.ps1 -Mode Vtable` | Print 32 vtable slots from `-Start` (via `PrintVtable.java`) | console |
+| `ghidra_export.ps1 -Mode Listing` | Print disassembly (address, bytes, text) of `[Start, End)` (via `GhidraListing.java`): exact byte patterns and mid-function entry points | console |
+| `ghidra_export.ps1 -Mode FieldStores` | List stores to `[reg + -Offset]` within `[Start, End)` (via `GhidraFindFieldStores.java`): who writes a known struct field | console |
+
+Read-only (`-readOnly -noanalysis`) against the private hash-keyed project. The wrapper quotes
+address lists (cmd.exe splits unquoted commas) and rejects non-hex tokens (PowerShell reads an unquoted `141074e80` as a number in scientific notation) and uses the system JDK (Ghidra caches compiled
+scripts; an older `JAVA_HOME` fails with a class-version error). `GhidraForceDecompile.java`,
+`FindOffsetReferences.java`, `FindScalarReferences.java`, `GetFunctionSignature.java` and
+`PrintVtable.java` are older single-purpose scripts run directly.
 
 ---
 

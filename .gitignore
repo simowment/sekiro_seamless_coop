@@ -37,6 +37,7 @@
 *.sl2
 *.bak
 steam_appid.txt
+Sekiro_Client
 
 # Playwright MCP cache
 /.playwright-mcp/

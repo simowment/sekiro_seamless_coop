@@ -4,41 +4,52 @@
 #include <optional>
 #include <string>
 
-// Dispatch event injection canary — experimental path for spawning a phantom
-// from the verified game thread. Resolves FUN_1408e4010 (dispatch singleton)
-// and FUN_1408e6b50 (dispatch_event enqueue) from our fingerprinted RVA table
-// in analysis/notes/SEKIRO_1_06_SPAWN_FUNCTION.md, gated by a permissive 0x48
-// prologue byte check and SEH-protected execution.
+// Net-player spawn probe canary.
 //
-// SAFETY: This is a canary. Calling dispatch_event with an inferred struct
-// layout can crash Sekiro. We intentionally do *not* validate the full struct
-// footprint — we discover it by running and reading the crash dump or the
-// subsequent slot-table scan.
+// FUN_1408e6b50 is a dequeue (pop_event), not a registration entry; see
+// analysis/notes/SEKIRO_1_06_NETPLAY_FACTS.md section 1. The actual spawn
+// request path is the type-0xC enqueue FUN_1408d9bf0, reached through
+// the jmp at handler+0x98 (RVA 0x8D8A84). The signature region's last anchor
+// is the prologue at 0x8D8AF5.
 //
-// Always log every attempt to sekiro_coop_debug.log.
+// This canary dumps ground truth (active list, buckets, gates) then probes
+// each candidate RVA with the 4-arg spawn shape under SEH and reports which
+// one actually creates a ChrIns (active-list count delta / slab slot write).
+//
+// Provenance:
+//   analysis/ghidra/23E174F.../spawn-body/decompiled.c (FUN_140a4c910 lookup)
+//   analysis/ghidra/23E174F.../register-body/decompiled.c (+0x40 list scan)
+//   analysis/ghidra/23E174F.../spawn-probe-cand/decompiled.c (FUN_1408d9bf0)
 
 namespace sekiro106 {
+
+// longlong FUN_140a07b50(list_head, index) -> entry ptr (stride 0x38 vector-at)
+using ListAtFn = std::uintptr_t (*)(void* list_head, std::int32_t index);
+// int* FUN_140a2a110(entry, scratch) -> writes entity id, returns ptr to it
+using GetIdFn = std::uintptr_t (*)(void* entry, void* scratch);
+// uint FUN_1408d9bf0(session_arg, descriptor) — called with the 4-arg shape
+// (session_arg, &descriptor, &flags, 1); x64 callees ignore extra args.
+using SpawnFn = std::uint32_t (*)(void* session_arg,
+                                  const void* descriptor,
+                                  std::uint32_t* flags,
+                                  std::uint32_t mode);
 
 class DispatchCanary {
 public:
     static std::optional<DispatchCanary> create(std::string& error) noexcept;
 
-    // Queue a spawn-typed dispatch event with the given entity_id + position.
-    // Returns true if enqueue completed without raising (SEH traps hard faults
-    // in the called engine function). False for null singleton, prologue
-    // mismatch, or SEH-faulted enqueue.
-    bool enqueue_spawn(std::uint32_t entity_id,
+    // Dump manager state, then probe every candidate spawn entry with the
+    // reference spawn shape. Returns true if any candidate returned non-zero
+    // without faulting.
+    bool enqueue_spawn(std::uint32_t slot_index,
                        float x, float y, float z) noexcept;
 
 private:
-    using SingletonFn = void* (*)();
-    // The exact signature of FUN_1408e6b50 is unverified. The most likely
-    // 3-arg shape mirrors FUN_1408e6d20 (dispatch_next) — singleton, type,
-    // &out_buf. We use that as the primary shape.
-    using EventFn3 = void (*)(void* /*singleton*/, std::uint32_t /*type*/, void* /*record*/);
     DispatchCanary() noexcept = default;
-    SingletonFn singleton_ = nullptr;
-    EventFn3   event3_      = nullptr;
+
+    ListAtFn list_at_fn_ = nullptr;
+    GetIdFn get_id_fn_ = nullptr;
+    SpawnFn spawn_fn_ = nullptr;
 };
 
 }  // namespace sekiro106

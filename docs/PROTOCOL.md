@@ -1,6 +1,6 @@
 # Game-Independent Protocol and Session Contract
 
-Status: implemented prototype wire version 0.3
+Status: implemented prototype wire version 0.4
 
 This document describes the bytes emitted and accepted by
 `include/coop/protocol.hpp`, `src/protocol.cpp`, and `src/session.cpp`. It is a
@@ -50,7 +50,7 @@ outcomes.
 | ---: | ---: | --- | --- |
 | 0 | 4 | Magic | ASCII `SKCP` (`53 4b 43 50`) |
 | 4 | 2 | Protocol major | `0`; any other value is rejected |
-| 6 | 2 | Protocol minor | Exactly `3`; both lower and higher values are rejected |
+| 6 | 2 | Protocol minor | Exactly `4`; both lower and higher values are rejected |
 | 8 | 1 | Packet type | One of the values in the packet-type table below |
 | 9 | 1 | Flags | Bit 0 declares the type-fixed reliable ordered contract; all other bits are rejected |
 | 10 | 2 | Header size | Exactly `40` (`0x0028`) |
@@ -105,6 +105,7 @@ loss remain acceptable for latest-state traffic.
 | 10 | `PlayerState` | Either connected peer to the other | Unreliable |
 | 11 | `Heartbeat` | Either connected peer to the other | Unreliable |
 | 12 | `Goodbye` | Either connected peer to the other | Reliable ordered |
+| 13 | `NativeState` | Either connected peer to the other | Unreliable |
 | 20 | `ClockProbe` | Either connected peer to the other | Unreliable |
 | 21 | `ClockReply` | Either connected peer to the other | Unreliable |
 
@@ -248,6 +249,23 @@ does not match the outstanding originate tick is rejected before it refreshes
 liveness, and a matching reply is consumed once. The estimate resets on stop or
 disconnect. This estimates offset, not clock drift.
 
+### NativeState: type 13
+
+| Offset | Size | Field | Accepted range |
+| ---: | ---: | --- | --- |
+| 0 | 2 | Opaque state length `L`, little-endian | `1` through `1024` |
+| 2 | `L` | Opaque state bytes | Any bytes; not interpreted by the codec |
+
+Payload size is exactly `2 + L`. A zero length, a length above 1024, a declared
+length that exceeds the remaining payload, and trailing bytes are rejected. The
+total datagram stays within the 1200-byte limit (40-byte header plus at most
+1026 payload bytes). The bytes are an engine-native per-frame state blob
+relayed between peers; the codec does not parse them. The session accepts this
+type only when capability bit 3 was negotiated. Like `PlayerState`, it uses the
+unreliable realtime sequence counter, so a stale or reordered blob is dropped.
+The receiver keeps up to 64 accepted blobs in arrival order and discards the
+oldest when full, counting each discard in `native_state_drops`.
+
 After queueing `Goodbye`, `CoopSession::stop` gives a connection transport up
 to 500 ms to drain reliable output before closing. The GNS adapter waits for
 both queued and sent-but-unacknowledged reliable bytes to reach zero or the
@@ -263,8 +281,9 @@ active connection and keeps its listener open for the next client.
 | 0 | `0x0000000000000001` | Player-state snapshots | Required |
 | 1 | `0x0000000000000002` | Reconnect | Optional, enabled by default |
 | 2 | `0x0000000000000004` | Clock synchronization | Optional, enabled by default |
+| 3 | `0x0000000000000008` | Native state blobs (`NativeState`) | Optional, enabled by default |
 
-The default mask is `0x7`; the required mask is `0x1`. Session startup fails if
+The default mask is `0xF`; the required mask is `0x1`. Session startup fails if
 the local mask omits the required bit. On `Hello`, the host computes
 `client_mask & host_mask`. It rejects the connection if that intersection omits
 bit 0, then returns the intersection in `Welcome`. The client requires bit 0 and
@@ -431,11 +450,11 @@ and does not use the reconnect flow.
 
 ## Compatibility rules
 
-- Major must equal 0, minor must equal 3, header size must equal 40, header tick
+- Major must equal 0, minor must equal 4, header size must equal 40, header tick
   must be at most seven days, reserved must be zero, flags must match the packet
   type, packet type must be known, and payload size must be exact.
 - There is no minor-version negotiation or downgrade. Both encoding and
-  decoding require the current minor 3; all other values fail.
+  decoding require the current minor 4; all other values fail.
 - Unknown packet types, reject reasons, flag bits, type/flag combinations, and
   trailing payload fields are rejected rather than skipped.
 - Exact build-ID equality currently prevents mixed builds even when their wire
@@ -448,7 +467,7 @@ and does not use the reconnect flow.
   change. A future minor/additive change still requires explicit decoder logic,
   capability rules where applicable, and mixed-version tests.
 
-Protocol 0.3 is not frozen for in-game or production integration.
+Protocol 0.4 is not frozen for in-game or production integration.
 
 ## Laboratory transport bounds
 

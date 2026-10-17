@@ -15,12 +15,13 @@
 namespace coop {
 
 inline constexpr std::uint16_t kProtocolMajor = 0;
-inline constexpr std::uint16_t kProtocolMinor = 3;
+inline constexpr std::uint16_t kProtocolMinor = 4;
 inline constexpr std::size_t kHeaderSize = 40;
 inline constexpr std::size_t kMaxDatagramSize = 1200;
 inline constexpr std::size_t kMaxPlayerNameLength = 32;
 inline constexpr std::size_t kMaxBuildIdLength = 64;
 inline constexpr std::size_t kMaxRejectMessageLength = 128;
+inline constexpr std::size_t kMaxNativeStateSize = 1024;
 inline constexpr std::size_t kReconnectTokenSize = 16;
 inline constexpr std::uint64_t kMaxSessionTickMs = 7ULL * 24ULL * 60ULL * 60ULL * 1000ULL;
 
@@ -30,9 +31,10 @@ inline constexpr std::uint8_t kKnownPacketFlags = kPacketFlagReliableOrdered;
 inline constexpr std::uint64_t kCapabilityPlayerState = 1ULL << 0U;
 inline constexpr std::uint64_t kCapabilityReconnect = 1ULL << 1U;
 inline constexpr std::uint64_t kCapabilityClockSync = 1ULL << 2U;
+inline constexpr std::uint64_t kCapabilityNativeState = 1ULL << 3U;
 inline constexpr std::uint64_t kRequiredCapabilities = kCapabilityPlayerState;
 inline constexpr std::uint64_t kDefaultCapabilities =
-    kCapabilityPlayerState | kCapabilityReconnect | kCapabilityClockSync;
+    kCapabilityPlayerState | kCapabilityReconnect | kCapabilityClockSync | kCapabilityNativeState;
 
 using ReconnectToken = std::array<std::byte, kReconnectTokenSize>;
 
@@ -54,6 +56,7 @@ enum class PacketType : std::uint8_t {
     goodbye = 12,
     clock_probe = 20,
     clock_reply = 21,
+    native_state = 13,
 };
 
 constexpr DeliveryClass delivery_class(PacketType type) noexcept {
@@ -68,6 +71,7 @@ constexpr DeliveryClass delivery_class(PacketType type) noexcept {
         case PacketType::heartbeat:
         case PacketType::clock_probe:
         case PacketType::clock_reply:
+        case PacketType::native_state:
             return DeliveryClass::unreliable;
     }
     return DeliveryClass::unknown;
@@ -151,8 +155,14 @@ struct ClockReply {
     bool operator==(const ClockReply&) const = default;
 };
 
+struct NativeState {
+    std::vector<std::byte> bytes;
+
+    bool operator==(const NativeState&) const = default;
+};
+
 using PacketPayload = std::variant<Hello, Welcome, Reject, Reconnect, PlayerState, Heartbeat,
-                                   Goodbye, ClockProbe, ClockReply>;
+                                   Goodbye, ClockProbe, ClockReply, NativeState>;
 
 struct Packet {
     std::uint16_t protocol_minor{kProtocolMinor};

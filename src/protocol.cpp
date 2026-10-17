@@ -94,6 +94,14 @@ public:
         return true;
     }
 
+    bool blob(std::size_t length, std::vector<std::byte>& value) {
+        if (remaining() < length) return false;
+        const auto begin = bytes_.begin() + static_cast<std::ptrdiff_t>(position_);
+        value.assign(begin, begin + static_cast<std::ptrdiff_t>(length));
+        position_ += length;
+        return true;
+    }
+
     bool text(std::size_t length, std::string& value) {
         if (remaining() < length) return false;
         value.clear();
@@ -180,6 +188,10 @@ void validate_payload_for_encoding(const PacketPayload& payload) {
                     value.receive_tick > kMaxSessionTickMs) {
                     throw std::invalid_argument("clock reply tick is outside protocol range");
                 }
+            } else if constexpr (std::is_same_v<T, NativeState>) {
+                if (value.bytes.empty() || value.bytes.size() > kMaxNativeStateSize) {
+                    throw std::invalid_argument("native state size is outside protocol limits");
+                }
             }
         },
         payload);
@@ -204,6 +216,7 @@ PacketType packet_type(const PacketPayload& payload) {
     if (std::holds_alternative<Heartbeat>(payload)) return PacketType::heartbeat;
     if (std::holds_alternative<ClockProbe>(payload)) return PacketType::clock_probe;
     if (std::holds_alternative<ClockReply>(payload)) return PacketType::clock_reply;
+    if (std::holds_alternative<NativeState>(payload)) return PacketType::native_state;
     return PacketType::goodbye;
 }
 
@@ -263,6 +276,9 @@ std::vector<std::byte> encode_packet(const Packet& packet) {
             } else if constexpr (std::is_same_v<T, ClockReply>) {
                 payload_writer.u64(payload.originate_tick);
                 payload_writer.u64(payload.receive_tick);
+            } else if constexpr (std::is_same_v<T, NativeState>) {
+                payload_writer.u16(static_cast<std::uint16_t>(payload.bytes.size()));
+                payload_writer.raw(payload.bytes);
             }
         },
         packet.payload);
@@ -438,6 +454,17 @@ DecodeResult decode_packet(std::span<const std::byte> bytes) {
                 return failure("clock reply tick is outside protocol range");
             }
             packet.payload = payload;
+            break;
+        }
+        case PacketType::native_state: {
+            NativeState payload;
+            std::uint16_t length{};
+            if (!reader.u16(length)) return failure("truncated native-state packet");
+            if (length == 0 || length > kMaxNativeStateSize) {
+                return failure("native state length is outside protocol limits");
+            }
+            if (!reader.blob(length, payload.bytes)) return failure("truncated native-state bytes");
+            packet.payload = std::move(payload);
             break;
         }
         default: return failure("unknown packet type");

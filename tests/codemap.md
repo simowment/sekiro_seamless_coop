@@ -66,6 +66,7 @@ from the test infrastructure.
 |------|--------|---------------|----------------|
 | `dinput8_proxy_test.cpp` | `dinput8_proxy_test` | `dxguid` | loads proxy via `LoadLibraryExW` with restricted search flags; resolves & calls `DirectInput8Create`; loads runtime; verifies `sekiro_coop_runtime_is_initialized`, `query_status`, `shutdown`; optional `--wait-session` / `--wait-peer-leave` polls against a real peer process |
 | `mod_smoke_test.cpp` | `mod_smoke_test` | `sekiro_coop` | ABI version mismatch rejected; invalid role rejected; unsupported build rejected; valid init → query_status → tick → shutdown lifecycle; double‑init rejected |
+| `crash_telemetry_tests.cpp` | `crash_telemetry_tests` | `crash_telemetry.cpp` | **Real crash**: a child copy of the test exe installs the telemetry and writes through address `0x10`; the parent asserts exit code `0xC0000005`, the report (exception, write address, module+RVA fault and stack, registers, first-chance ring), a `MDMP` minidump, chaining to the previous filter, install/remove idempotence and previous-filter restoration, and overlong-path rejection |
 | `repeated_proxy_process_test.py` | Windows/Python-gated CTest entries | Python + built DLLs | 4 modes: **repeat**, **missing-runtime**, six separately registered invalid/edge manifest cases, and **two-peer** (the valid manifest path is exercised by normal/two-peer modes) |
 
 **Proof**: real operating‑system DLL loading with `LOAD_LIBRARY_SEARCH_*`.

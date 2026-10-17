@@ -17,7 +17,7 @@
 namespace {
 
 void debug_log(const std::string& msg) noexcept {
-    std::ofstream f("C:\\Users\\got\\Documents\\code\\sekiro_seamless_coop\\sekiro_coop_debug.log", std::ios::app);
+    std::ofstream f("sekiro_coop_debug.log", std::ios::app);
     if (f) {
         f << msg << "\n";
     }

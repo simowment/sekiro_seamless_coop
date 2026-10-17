@@ -82,6 +82,7 @@ const char* type_name(coop::PacketType type) {
         case coop::PacketType::goodbye: return "goodbye";
         case coop::PacketType::clock_probe: return "clock_probe";
         case coop::PacketType::clock_reply: return "clock_reply";
+        case coop::PacketType::native_state: return "native_state";
     }
     return "unknown";
 }
@@ -120,6 +121,8 @@ void print_payload(const coop::PacketPayload& payload) {
             } else if constexpr (std::is_same_v<T, coop::ClockReply>) {
                 std::cout << "originate_tick=" << value.originate_tick
                           << "\nreceive_tick=" << value.receive_tick << '\n';
+            } else if constexpr (std::is_same_v<T, coop::NativeState>) {
+                std::cout << "bytes=" << value.bytes.size() << "\n";
             }
         },
         payload);

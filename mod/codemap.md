@@ -12,9 +12,16 @@ game-memory observation. No game hook or game-memory write is currently active.
 |------|------|
 | `runtime_abi.hpp` | Frozen C-linkage ABI between proxy and runtime DLLs. |
 | `dinput8_proxy.cpp` | Forwards `DirectInput8Create` and lazily loads the sibling runtime. |
-| `mod_runtime.cpp` | Composes the session, read-only reader, worker thread, and status ABI. |
+| `mod_runtime.cpp` | Composes the session, read-only reader, worker thread, and status ABI. Arms `crash_telemetry` for active roles only. Over the 1000-line ceiling (pre-existing). |
+| `crash_telemetry.hpp/.cpp` | Unhandled-exception filter: on a fatal fault writes `sekiro_coop_crash.log` (exception, registers, module+RVA stack, recent first-chance faults) and `sekiro_coop_crash.dmp` beside the runtime DLL, then chains to the previous filter. No allocation on the crash path, no game-memory writes. |
 | `sekiro_1_06_local_player_reader.hpp` | Exact-build local-player reader contract. |
 | `sekiro_1_06_local_player_reader.cpp` | Validated signature scan, pointer traversal, and transform extraction. |
+
+> **Stale (2026-10-01):** this inventory predates `game_thread_mailbox`,
+> `sekiro_1_06_lifecycle_hook`, `*_dispatch_canary`, `*_character_spawner`,
+> `*_net_player_hook`, `*_peer_position`, `*_remote_player_writer` and
+> `*_ui_overlay`, and the statement above that no game hook is active is no longer
+> accurate. A full refresh is pending.
 
 The former `sekiro_1_06_forwarding_hook.*` implementation was deleted after its
 first in-world canary crashed. Its MinHook dependency was removed as well.

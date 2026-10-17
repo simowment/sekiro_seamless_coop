@@ -194,6 +194,8 @@ void test_delivery_mapping_and_flags() {
                          coop::DeliveryClass::unreliable},
         ExpectedDelivery{coop::PacketType::clock_reply,
                          coop::DeliveryClass::unreliable},
+        ExpectedDelivery{coop::PacketType::native_state,
+                         coop::DeliveryClass::unreliable},
     };
 
     for (const auto& entry : expected) {
@@ -377,6 +379,69 @@ void test_clock_decode_rejects_out_of_range_ticks() {
     CHECK(!coop::decode_packet(patched));
 }
 
+void test_native_state_round_trips() {
+    for (const std::size_t size : {std::size_t{1}, std::size_t{76}, coop::kMaxNativeStateSize}) {
+        coop::NativeState state;
+        state.bytes.resize(size);
+        for (std::size_t index = 0; index < size; ++index) {
+            state.bytes[index] = static_cast<std::byte>(index & 0xFFU);
+        }
+        const auto packet = packet_with(state, 200);
+        round_trip(packet);
+        CHECK(coop::encode_packet(packet).size() == coop::kHeaderSize + 2 + size);
+    }
+}
+
+void test_native_state_rejection() {
+    for (const std::size_t size : {std::size_t{0}, coop::kMaxNativeStateSize + 1}) {
+        bool threw = false;
+        try {
+            coop::NativeState state;
+            state.bytes.assign(size, std::byte{1});
+            static_cast<void>(coop::encode_packet(packet_with(state)));
+        } catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        CHECK(threw);
+    }
+
+    coop::NativeState state;
+    state.bytes.assign(76, std::byte{0x5A});
+    const auto original = coop::encode_packet(packet_with(state, 201));
+    constexpr std::size_t length_offset = coop::kHeaderSize;
+
+    auto zero_length = original;
+    zero_length[length_offset] = std::byte{0};
+    zero_length[length_offset + 1] = std::byte{0};
+    CHECK(!coop::decode_packet(zero_length));
+
+    auto oversized_length = original;
+    oversized_length[length_offset] = std::byte{0x04};
+    oversized_length[length_offset + 1] = std::byte{0x01};
+    CHECK(!coop::decode_packet(oversized_length));
+
+    auto shorter_declared_length = original;
+    shorter_declared_length[length_offset + 1] = std::byte{75};
+    CHECK(!coop::decode_packet(shorter_declared_length));
+
+    auto longer_declared_length = original;
+    longer_declared_length[length_offset + 1] = std::byte{77};
+    CHECK(!coop::decode_packet(longer_declared_length));
+
+    for (std::size_t size = 0; size < original.size(); ++size) {
+        CHECK(!coop::decode_packet(std::span<const std::byte>(original.data(), size)));
+    }
+
+    auto trailing = original;
+    trailing.push_back(std::byte{0});
+    CHECK(!coop::decode_packet(trailing));
+}
+
+void test_native_state_capability_membership() {
+    CHECK((coop::kDefaultCapabilities & coop::kCapabilityNativeState) != 0);
+    CHECK((coop::kRequiredCapabilities & coop::kCapabilityNativeState) == 0);
+}
+
 }  // namespace
 
 int main() {
@@ -392,6 +457,9 @@ int main() {
     test_clock_decode_rejects_out_of_range_ticks();
     test_decoder_smoke_fuzz();
     test_decoder_mutation_corpus();
+    test_native_state_round_trips();
+    test_native_state_rejection();
+    test_native_state_capability_membership();
 
     if (failures != 0) {
         std::cerr << failures << " protocol test(s) failed\n";

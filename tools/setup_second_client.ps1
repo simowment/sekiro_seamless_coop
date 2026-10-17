@@ -52,6 +52,7 @@ $filesToCopy = @(
     "pack.dat",
     "sekiro.cdx",
     "SekiroOnlineFont.ttf",
+    "steam_appid.txt",
     "steam_api64.cdx",
     "steam_api64.org"
 )
@@ -65,14 +66,21 @@ foreach ($file in $filesToCopy) {
     }
 }
 
+# 2.5 Modify steam_emu.ini for the Guest Client to use a different username and account ID
+$emuIniPath = Join-Path $dst "steam_emu.ini"
+if (Test-Path -LiteralPath $emuIniPath) {
+    $content = Get-Content -Path $emuIniPath
+    $content = $content -replace "UserName=CODEX", "UserName=Guest"
+    $content = $content -replace "#AccountId=0", "AccountId=12345679"
+    $content = $content -replace "AccountId=0", "AccountId=12345679"
+    Set-Content -Path $emuIniPath -Value $content -Force
+    Write-Host "Configured client steam_emu.ini to user 'Guest' with ID 12345679"
+}
+
 # 3. Create a distinct sekiro_coop.ini for the Guest Client
 $iniContent = @"
 [network]
 role=client
-transport=udp
-local_port=27060
-remote_host=127.0.0.1
-remote_port=27050
 display_name=Guest
 "@
 

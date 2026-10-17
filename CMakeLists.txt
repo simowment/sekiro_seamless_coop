@@ -18,6 +18,7 @@ endif()
 
 option(COOP_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(COOP_ENABLE_GNS "Build the GameNetworkingSockets direct-IP backend" OFF)
+option(COOP_ENABLE_STEAM "Build the Steamworks SDK backend" ON)
 add_library(coop_project_warnings INTERFACE)
 if(MSVC)
     target_compile_options(coop_project_warnings INTERFACE /W4 /permissive- /Zc:__cplusplus)
@@ -71,6 +72,34 @@ if(COOP_ENABLE_GNS)
     coop_enable_warnings(coop_gns_transport)
 endif()
 
+if(COOP_ENABLE_STEAM)
+    if(NOT WIN32 OR NOT MSVC)
+        message(FATAL_ERROR "The Steamworks integration requires Windows MSVC x64")
+    endif()
+
+    set(STEAMWORKS_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/steamworks")
+    if(NOT EXISTS "${STEAMWORKS_ROOT}/public/steam/steam_api.h")
+        message(FATAL_ERROR "Steamworks SDK headers not found. Run tools/setup_steamworks.ps1 first.")
+    endif()
+
+    add_library(coop_steam_transport STATIC 
+        src/steam_transport.cpp
+        src/steam_lobby_manager.cpp
+    )
+    target_include_directories(coop_steam_transport PUBLIC 
+        include
+        "${STEAMWORKS_ROOT}/public"
+        "${STEAMWORKS_ROOT}/public/steam"
+    )
+    target_compile_definitions(coop_steam_transport PUBLIC
+        _CRT_SECURE_NO_WARNINGS
+    )
+    target_link_libraries(coop_steam_transport PUBLIC 
+        coop_core 
+    )
+    coop_enable_warnings(coop_steam_transport)
+endif()
+
 # Deterministic network impairment and in-memory delivery are test instruments,
 # not production runtime behavior. Keep them out of the injected DLL.
 add_library(coop_net_test_support STATIC
@@ -92,6 +121,10 @@ if(COOP_ENABLE_GNS)
     target_link_libraries(coop_lab PRIVATE coop_gns_transport)
     target_compile_definitions(coop_lab PRIVATE COOP_HAS_GNS=1)
 endif()
+if(COOP_ENABLE_STEAM)
+    target_link_libraries(coop_lab PRIVATE coop_steam_transport)
+    target_compile_definitions(coop_lab PRIVATE COOP_HAS_STEAM=1)
+endif()
 coop_enable_warnings(coop_lab)
 
 add_executable(packet_inspect tools/packet_inspect.cpp)
@@ -101,13 +134,17 @@ coop_enable_warnings(packet_inspect)
 add_library(sekiro_coop SHARED
     mod/game_thread_mailbox.cpp
     mod/mod_runtime.cpp
+    mod/crash_telemetry.cpp
     mod/sekiro_1_06_character_spawner.cpp
     mod/sekiro_1_06_dispatch_canary.cpp
     mod/sekiro_1_06_lifecycle_hook.cpp
     mod/sekiro_1_06_local_player_reader.cpp
-    mod/sekiro_1_06_net_player_hook.cpp
     mod/sekiro_1_06_peer_position.cpp
+    mod/sekiro_1_06_player_factory.cpp
     mod/sekiro_1_06_remote_player_writer.cpp
+    mod/sekiro_1_06_state_relay.cpp
+    mod/supported_build_check.cpp
+    mod/sekiro_1_06_ui_overlay.cpp
 )
 target_link_libraries(sekiro_coop PRIVATE coop_core)
 target_include_directories(sekiro_coop PRIVATE mod)
@@ -116,19 +153,34 @@ if(COOP_ENABLE_GNS)
     target_link_libraries(sekiro_coop PRIVATE coop_gns_transport)
     target_compile_definitions(sekiro_coop PRIVATE COOP_HAS_GNS=1)
 endif()
+if(COOP_ENABLE_STEAM)
+    target_link_libraries(sekiro_coop PRIVATE coop_steam_transport)
+    target_compile_definitions(sekiro_coop PRIVATE COOP_HAS_STEAM=1)
+endif()
 set_target_properties(sekiro_coop PROPERTIES OUTPUT_NAME sekiro_coop_prototype PREFIX "")
 coop_enable_warnings(sekiro_coop)
+if(COOP_ENABLE_STEAM)
+    add_custom_command(TARGET sekiro_coop POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${STEAMWORKS_ROOT}/redistributable_bin/steam_api64.dll"
+        $<TARGET_FILE_DIR:sekiro_coop>/steam_api64.dll
+    )
+endif()
 
 add_library(sekiro_coop_test_runtime SHARED
     mod/game_thread_mailbox.cpp
     mod/mod_runtime.cpp
+    mod/crash_telemetry.cpp
     mod/sekiro_1_06_character_spawner.cpp
     mod/sekiro_1_06_dispatch_canary.cpp
     mod/sekiro_1_06_lifecycle_hook.cpp
     mod/sekiro_1_06_local_player_reader.cpp
-    mod/sekiro_1_06_net_player_hook.cpp
     mod/sekiro_1_06_peer_position.cpp
+    mod/sekiro_1_06_player_factory.cpp
     mod/sekiro_1_06_remote_player_writer.cpp
+    mod/sekiro_1_06_state_relay.cpp
+    mod/supported_build_check.cpp
+    mod/sekiro_1_06_ui_overlay.cpp
 )
 target_link_libraries(sekiro_coop_test_runtime PRIVATE coop_core)
 target_include_directories(sekiro_coop_test_runtime PRIVATE mod)
@@ -140,11 +192,22 @@ if(COOP_ENABLE_GNS)
     target_link_libraries(sekiro_coop_test_runtime PRIVATE coop_gns_transport)
     target_compile_definitions(sekiro_coop_test_runtime PRIVATE COOP_HAS_GNS=1)
 endif()
+if(COOP_ENABLE_STEAM)
+    target_link_libraries(sekiro_coop_test_runtime PRIVATE coop_steam_transport)
+    target_compile_definitions(sekiro_coop_test_runtime PRIVATE COOP_HAS_STEAM=1)
+endif()
 set_target_properties(sekiro_coop_test_runtime PROPERTIES
     OUTPUT_NAME sekiro_coop_test_runtime
     PREFIX ""
 )
 coop_enable_warnings(sekiro_coop_test_runtime)
+if(COOP_ENABLE_STEAM)
+    add_custom_command(TARGET sekiro_coop_test_runtime POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${STEAMWORKS_ROOT}/redistributable_bin/steam_api64.dll"
+        $<TARGET_FILE_DIR:sekiro_coop_test_runtime>/steam_api64.dll
+    )
+endif()
 
 if(WIN32)
     add_library(sekiro_coop_dinput8_proxy SHARED mod/dinput8_proxy.cpp)
@@ -243,6 +306,12 @@ target_include_directories(game_thread_mailbox_tests PRIVATE mod)
 target_link_libraries(game_thread_mailbox_tests PRIVATE coop_core)
 coop_enable_warnings(game_thread_mailbox_tests)
 add_test(NAME game_thread_mailbox_tests COMMAND game_thread_mailbox_tests)
+
+add_executable(crash_telemetry_tests tests/crash_telemetry_tests.cpp mod/crash_telemetry.cpp)
+target_include_directories(crash_telemetry_tests PRIVATE mod)
+coop_enable_warnings(crash_telemetry_tests)
+add_test(NAME crash_telemetry_tests COMMAND crash_telemetry_tests)
+set_tests_properties(crash_telemetry_tests PROPERTIES LABELS "integration;crash" TIMEOUT 90)
 
 add_executable(sekiro_remote_player_writer_tests tests/sekiro_remote_player_writer_tests.cpp mod/sekiro_1_06_remote_player_writer.cpp)
 target_include_directories(sekiro_remote_player_writer_tests PRIVATE mod)

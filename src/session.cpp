@@ -12,6 +12,7 @@ namespace coop {
 namespace {
 
 constexpr auto kControlFlushTimeout = std::chrono::milliseconds{500};
+constexpr std::size_t kRemoteNativeStateCapacity = 64;
 
 bool constant_time_equal(const ReconnectToken& left, const ReconnectToken& right) {
     unsigned int difference = 0;
@@ -122,6 +123,7 @@ bool CoopSession::start(SessionConfig config, std::string& error) {
     stats_ = {};
     peer_.reset();
     latest_remote_state_.reset();
+    remote_native_states_.clear();
     last_error_.clear();
     clear_connection_identity();
     local_peer_id_ = config_.role == SessionRole::host ? 1U : 2U;
@@ -153,6 +155,7 @@ void CoopSession::stop() noexcept {
     peer_.reset();
     remote_endpoint_.reset();
     latest_remote_state_.reset();
+    remote_native_states_.clear();
     clear_connection_identity();
     estimator_.reset();
     state_ = SessionState::stopped;
@@ -173,6 +176,7 @@ void CoopSession::tick(const std::optional<PlayerState>& local_state) {
         peer_.reset();
         remote_endpoint_.reset();
         latest_remote_state_.reset();
+        remote_native_states_.clear();
         estimator_.reset();
         pending_clock_originate_tick_.reset();
         state_ = SessionState::failed;
@@ -499,6 +503,20 @@ void CoopSession::process_datagram(const Datagram& datagram, TimePoint now) {
         static_cast<void>(
             estimator_.apply_measurement(reply.originate_tick, reply.receive_tick,
                                          packet.tick, session_time_ms()));
+    } else if (const auto* native = std::get_if<NativeState>(&packet.payload)) {
+        if ((negotiated_capabilities_ & kCapabilityNativeState) == 0) {
+            ++stats_.rejected_packets;
+            return;
+        }
+        last_remote_sequence = packet.sequence;
+        last_peer_packet_ = now;
+        reconnect_deadline_ = now + config_.reconnect_grace;
+        ++stats_.native_state_received;
+        if (remote_native_states_.size() == kRemoteNativeStateCapacity) {
+            remote_native_states_.pop_front();
+            ++stats_.native_state_drops;
+        }
+        remote_native_states_.push_back(native->bytes);
     } else if (std::holds_alternative<Goodbye>(packet.payload)) {
         last_remote_sequence = packet.sequence;
         last_peer_packet_ = now;
@@ -507,6 +525,7 @@ void CoopSession::process_datagram(const Datagram& datagram, TimePoint now) {
             peer_.reset();
             remote_endpoint_.reset();
             latest_remote_state_.reset();
+            remote_native_states_.clear();
             clear_connection_identity();
             transport_->close();
             state_ = SessionState::stopped;
@@ -572,6 +591,22 @@ bool CoopSession::send_payload(const Endpoint& endpoint, PacketPayload payload,
     }
 }
 
+void CoopSession::queue_native_state(std::span<const std::byte> bytes) {
+    if (bytes.empty() || bytes.size() > kMaxNativeStateSize) return;
+    if (state_ != SessionState::connected || !peer_) return;
+    if ((negotiated_capabilities_ & kCapabilityNativeState) == 0) return;
+    if (send_payload(*peer_, NativeState{std::vector<std::byte>(bytes.begin(), bytes.end())})) {
+        ++stats_.native_state_sent;
+    }
+}
+
+bool CoopSession::pop_remote_native_state(std::vector<std::byte>& out) {
+    if (remote_native_states_.empty()) return false;
+    out = std::move(remote_native_states_.front());
+    remote_native_states_.pop_front();
+    return true;
+}
+
 void CoopSession::send_welcome(const Endpoint& endpoint, bool resumed) {
     send_payload(endpoint,
                  Welcome{peer_nonce_, remote_peer_id_, negotiated_capabilities_, reconnect_token_, resumed});
@@ -594,6 +629,7 @@ void CoopSession::transition_after_disconnect(bool allow_reconnect, TimePoint no
     transport_->disconnect_peer();
     peer_.reset();
     latest_remote_state_.reset();
+    remote_native_states_.clear();
     last_hello_ = {};
     last_clock_probe_ = {};
     last_peer_packet_ = {};

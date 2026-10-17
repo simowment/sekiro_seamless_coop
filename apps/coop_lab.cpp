@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <exception>
 #include <iostream>
 #include <memory>
@@ -17,6 +18,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -405,12 +407,65 @@ int observe_remote_player(const std::string& remote_host, std::uint16_t port) {
     return 1;
 }
 
+// Joins a running game and sends every engine state message it receives straight back, with
+// the world position moved `offset_x` metres along x. The game then shows its own player's
+// movement on the remote avatar through the real network path. The position is the f32 triple at
+// byte 16 of Sekiro 1.06's type-1 message (analysis/notes/SEKIRO_1_06_NETPLAY_FACTS.md 4f).
+int echo_native_state(const std::string& remote_host, std::uint16_t port, float offset_x,
+                      std::chrono::seconds duration) {
+    constexpr std::size_t kPositionOffset = 16;
+    coop::CoopSession session;
+    auto config = fast_config(coop::SessionRole::client);
+    config.local_port = 0;
+    config.remote_host = remote_host;
+    config.remote_port = port;
+    config.display_name = "Echo";
+    config.hello_interval = 100ms;
+    config.state_interval = 100ms;
+    config.heartbeat_interval = 200ms;
+    config.peer_timeout = 3s;
+
+    std::string error;
+    if (!session.start(config, error)) {
+        std::cerr << "echo start failed: " << error << '\n';
+        return 1;
+    }
+    const auto deadline = std::chrono::steady_clock::now() + duration;
+    auto next_report = std::chrono::steady_clock::now();
+    std::uint64_t echoed = 0;
+    std::vector<std::byte> blob;
+    while (std::chrono::steady_clock::now() < deadline) {
+        session.tick(coop::PlayerState{});
+        while (session.pop_remote_native_state(blob)) {
+            // Blob: one byte of engine message type, then the message; only type 1 has a position.
+            if (blob.size() >= 1 + kPositionOffset + sizeof(float) && blob[0] == std::byte{1}) {
+                float x = 0.0F;
+                std::memcpy(&x, blob.data() + 1 + kPositionOffset, sizeof(x));
+                x += offset_x;
+                std::memcpy(blob.data() + 1 + kPositionOffset, &x, sizeof(x));
+            }
+            session.queue_native_state(blob);
+            ++echoed;
+        }
+        if (std::chrono::steady_clock::now() >= next_report) {
+            next_report += 1s;
+            std::cout << "ECHO state=" << session.state_text() << " received="
+                      << session.stats().native_state_received << " echoed=" << echoed
+                      << " sent=" << session.stats().native_state_sent << std::endl;
+        }
+        std::this_thread::sleep_for(1ms);
+    }
+    session.stop();
+    return echoed > 0 ? 0 : 1;
+}
+
 void usage(const char* executable) {
     std::cerr << "usage:\n  " << executable << " self-test\n  " << executable
               << " host [port]\n  " << executable << " join <host> [port]\n";
     std::cerr << "  " << executable << " process-probe-host\n  " << executable
               << " process-probe-join <host> <port>\n  " << executable
-              << " observe <host> [port]\n";
+              << " observe <host> [port]\n  " << executable
+              << " echo <host> <port> <offset_x> <seconds>\n";
 #ifdef COOP_HAS_GNS
     std::cerr << "  " << executable << " gns-host [port]\n  " << executable
               << " gns-join <host> [port]\n  " << executable
@@ -443,6 +498,15 @@ int main(int argc, char** argv) {
         return run_peer(coop::SessionRole::client, argv[2], port);
     }
 
+    if (argc == 6 && std::string_view(argv[1]) == "echo") {
+        std::uint16_t port{};
+        if (!parse_port(argv[3], port)) {
+            usage(argv[0]);
+            return 2;
+        }
+        return echo_native_state(argv[2], port, std::stof(argv[4]),
+                                 std::chrono::seconds(std::stoi(argv[5])));
+    }
     if (argc >= 3 && std::string_view(argv[1]) == "observe") {
         std::uint16_t port = default_port;
         if (argc > 4 || (argc == 4 && !parse_port(argv[3], port))) {

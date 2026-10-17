@@ -4,6 +4,12 @@
 #include <cstdint>
 #include <vector>
 
+// Coordination flags — set by keybinds in the lifecycle canary (game thread),
+// consumed by the worker thread in mod_runtime.cpp.
+inline std::atomic<bool> g_lobby_action_requested{false};
+inline std::atomic<bool> g_lobby_refresh_requested{false};
+inline std::atomic<bool> g_spawn_requested{false};
+
 // IAT hook on PeekMessageW that provides a confirmed game-thread entry point.
 // The detour calls sekiro106_lifecycle_canary() which records the call and
 // drains the GameThreadMailbox — the safe dispatch path for all game-thread
@@ -28,7 +34,7 @@ public:
     // candidate entity_id through Sekiro106CharacterSpawner; on full miss,
     // enqueues a type-0x32 dispatch-event injection as a fallback so we
     // capture a crash-shape (or success) on the next per-frame update.
-    static void attempt_auto_spawn(const std::vector<std::uint32_t>& candidates) noexcept;
+    static void attempt_auto_spawn(const std::vector<std::uint32_t>& candidates, bool is_host) noexcept;
 
     Sekiro106LifecycleHook() = delete;
     static inline std::atomic<std::uint64_t> s_call_count{0};

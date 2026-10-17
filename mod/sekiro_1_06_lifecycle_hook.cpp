@@ -3,6 +3,13 @@
 #include "sekiro_1_06_character_spawner.hpp"
 #include "sekiro_1_06_dispatch_canary.hpp"
 #include "sekiro_1_06_peer_position.hpp"
+#include "sekiro_1_06_player_factory.hpp"
+#include "sekiro_1_06_ui_overlay.hpp"
+
+#if defined(COOP_HAS_STEAM)
+#include "coop/steam_api_dynamic.hpp"
+#include <steam_api.h>
+#endif
 
 #include <algorithm>
 #include <cstring>
@@ -28,7 +35,7 @@ extern "C" BOOL WINAPI DetourPeekMessageW(LPMSG lpMsg, HWND hWnd, UINT wMsgFilte
 namespace {
 
 void debug_log(const std::string& msg) noexcept {
-    std::ofstream f("C:\\Users\\got\\Documents\\code\\sekiro_seamless_coop\\sekiro_coop_debug.log", std::ios::app);
+    std::ofstream f("sekiro_coop_debug.log", std::ios::app);
     if (f) {
         f << msg << "\n";
     }
@@ -240,19 +247,17 @@ void handle_character_dump() noexcept {
                     debug_log("---------------- TEST SPAWNS COMPLETE (Success=" + std::to_string(spawned_any) + ") ----------------");
 
                     if (!spawned_any) {
-                        debug_log("---------------- STARTING DISPATCH CANARY INJECTION ----------------");
+                        debug_log("---------------- STARTING DISPATCH CANARY INJECTION (5-arg) ----------------");
                         std::string canary_err;
                         auto canary = sekiro106::DispatchCanary::create(canary_err);
                         if (!canary) {
                             debug_log("Dispatch canary failed to create: " + canary_err);
                         } else {
-                            for (std::uint32_t id : spawn_candidates) {
-                                if (canary->enqueue_spawn(id, x + 2.0f, y, z)) {
-                                    debug_log("  -> Enqueued dispatch event for entity_id=" + std::to_string(id));
-                                } else {
-                                    debug_log("  -> Enqueue failed for entity_id=" + std::to_string(id));
-                                    break;  // stop spamming once event surface fails — same root cause for the rest
-                                }
+                            // Use slot index 1 for the net player slot.
+                            if (canary->enqueue_spawn(1u, x + 2.0f, y, z)) {
+                                debug_log("  -> dispatch canary call completed for id=16777217 (a dequeue; see NETPLAY_FACTS section 1)");
+                            } else {
+                                debug_log("  -> dispatch canary call failed for id=16777217 (a dequeue; see NETPLAY_FACTS section 1)");
                             }
                         }
                     }
@@ -329,8 +334,35 @@ extern "C" BOOL WINAPI DetourPeekMessageW(LPMSG lpMsg, HWND hWnd, UINT wMsgFilte
 
 extern "C" void sekiro106_lifecycle_canary() noexcept {
     Sekiro106LifecycleHook::record_call();
+
+    static int canary_tick_count = 0;
+    if (canary_tick_count++ > 600) {
+        canary_tick_count = 0;
+        OutputDebugStringA("[sekiro_coop] lifecycle canary ticking...\n");
+    }
+#if defined(COOP_HAS_STEAM)
+    if (Dyn_SteamAPI_RunCallbacks) {
+        Dyn_SteamAPI_RunCallbacks();
+    }
+#endif
     GameThreadMailbox::instance().drain_and_execute();
+    sekiro106::player_factory::poll_trigger_files();
     handle_character_dump();
+
+    // Keybinds — set coordination flags consumed by the worker thread.
+    static bool was_f6 = false, was_f7 = false, was_f8 = false, was_f9 = false;
+    const bool f6 = (GetAsyncKeyState(VK_F6) & 0x8000) != 0;
+    const bool f7 = (GetAsyncKeyState(VK_F7) & 0x8000) != 0;
+    const bool f8 = (GetAsyncKeyState(VK_F8) & 0x8000) != 0;
+    const bool f9 = (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
+    if (f6 && !was_f6) g_lobby_action_requested.store(true);
+    if (f7 && !was_f7) g_lobby_refresh_requested.store(true);
+    if (f8 && !was_f8) g_spawn_requested.store(true);
+    if (f9 && !was_f9) Sekiro106UiOverlay::toggle_visible();
+    was_f6 = f6; was_f7 = f7; was_f8 = f8; was_f9 = f9;
+
+    // Render the in-game UI overlay.
+    Sekiro106UiOverlay::render();
 
     // Drive the spawned phantom's position if one exists. Prefers the verified
     // peer state published by the worker via sekiro106::peer_position; falls
@@ -394,7 +426,7 @@ extern "C" void sekiro106_lifecycle_canary() noexcept {
     }
 }
 
-void Sekiro106LifecycleHook::attempt_auto_spawn(const std::vector<std::uint32_t>& candidates) noexcept {
+void Sekiro106LifecycleHook::attempt_auto_spawn(const std::vector<std::uint32_t>& candidates, bool is_host) noexcept {
     // Cooldown: only attempt once per ~3 seconds to avoid spamming the engine.
     static std::uint64_t s_last_attempt_us = 0;
     LARGE_INTEGER freq{}, count{};
@@ -410,69 +442,84 @@ void Sekiro106LifecycleHook::attempt_auto_spawn(const std::vector<std::uint32_t>
     }
     s_last_attempt_us = now_us;
 
-    debug_log("---------------- auto-spawn attempt ----------------");
-    std::string spawner_err;
-    auto spawner = Sekiro106CharacterSpawner::create(spawner_err);
-    if (!spawner) {
-        debug_log("auto-spawn: Sekiro106CharacterSpawner::create failed: " + spawner_err);
+    // Silent return if not loaded in-world yet.
+    const auto check_base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+    if (check_base == 0) return;
+    std::uintptr_t check_world_chr_man = 0;
+    SIZE_T check_read = 0;
+    if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(check_base + 0x3D7A1E0), &check_world_chr_man, sizeof(check_world_chr_man), &check_read) || check_world_chr_man == 0) {
+        return;
+    }
+    std::uintptr_t check_local_player = 0;
+    if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(check_world_chr_man + 0x88), &check_local_player, sizeof(check_local_player), &check_read) || check_local_player == 0) {
         return;
     }
 
-    // Read local-player position for spawn coordinates.
-    float px = 0.0f, py = 0.0f, pz = 0.0f, pyaw = 0.0f;
-    const HMODULE module = GetModuleHandleW(nullptr);
-    if (module != nullptr) {
-        const auto base = reinterpret_cast<std::uintptr_t>(module);
-        const std::uintptr_t world_root = base + 0x3D7A1E0;
-        std::uintptr_t world = 0;
-        SIZE_T read = 0;
-        if (ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(world_root), &world, sizeof(world), &read) && world != 0) {
-            std::uintptr_t local_player = 0;
-            ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(world + 0x88), &local_player, sizeof(local_player), &read);
-            if (local_player != 0) {
-                std::uintptr_t modules = 0;
-                if (ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(local_player + 0x1FF8), &modules, sizeof(modules), &read) && modules != 0) {
-                    std::uintptr_t physics = 0;
-                    if (ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(modules + 0x68), &physics, sizeof(physics), &read) && physics != 0) {
-                        ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(physics + 0x80), &px, sizeof(px), &read);
-                        ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(physics + 0x88), &py, sizeof(py), &read);
-                        ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(physics + 0x84), &pz, sizeof(pz), &read);
-                        ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(physics + 0x74), &pyaw, sizeof(pyaw), &read);
+    // Slot census: report the state of the first few character slots on every
+    // ~3s tick. This is the definitive experiment for Path 1: if patching the
+    // online gates and enqueuing the 0x32 dispatch event for slot 1 causes the
+    // engine to natively allocate a network character, one of slots 1-4 will
+    // transition from null to a populated ChrIns carrying a network module at
+    // +0x2038. A slot that stays null across ticks is evidence the force-
+    // approach alone is insufficient and a real network session (like the
+    // reference mod's Steam P2P) is required.
+    {
+        std::uintptr_t census_table = 0;
+        if (ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(check_world_chr_man + 0x48), &census_table, sizeof(census_table), &check_read) && census_table != 0) {
+            for (std::uint32_t i = 0; i < 6; ++i) {
+                std::uintptr_t slot_char = 0;
+                ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(census_table + i * 0x38), &slot_char, sizeof(slot_char), &check_read);
+                if (slot_char == 0) {
+                    debug_log("auto-spawn census: slot " + std::to_string(i) + " = null");
+                    continue;
+                }
+                // Probe the network-module double-deref at +0x2038 exactly the
+                // way Sekiro106NetPlayerHook::network_module does.
+                std::uintptr_t modules_base = 0;
+                std::uintptr_t net_vtable = 0;
+                if (ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(slot_char + 0x2038), &modules_base, sizeof(modules_base), &check_read) && modules_base != 0) {
+                    ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(modules_base), &net_vtable, sizeof(net_vtable), &check_read);
+                }
+                
+                std::uintptr_t module_24 = 0;
+                std::uintptr_t session_ctx = 0;
+                if (slot_char == check_local_player) {
+                    if (ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(slot_char + 0x20b8), &module_24, sizeof(module_24), &check_read) && module_24 != 0) {
+                        ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(module_24 + 0x18), &session_ctx, sizeof(session_ctx), &check_read);
                     }
                 }
+
+                debug_log("auto-spawn census: slot " + std::to_string(i) +
+                          " char=" + to_hex(slot_char) +
+                          (slot_char == check_local_player ? " [LOCAL]" : "") +
+                          " net_module=" + (net_vtable != 0 ? to_hex(net_vtable) : std::string("none")) +
+                          (slot_char == check_local_player ? " module24=" + to_hex(module_24) + " session_ctx=" + to_hex(session_ctx) : ""));
             }
         }
     }
 
-    bool any = false;
-    for (auto id : candidates) {
-        auto character = spawner->spawn_phantom(px + 2.0f, py, pz, pyaw, id, 1u, 1u);
-        if (character) {
-            s_spawned_phantom = *character;
-            s_spawned_phantom_offset_x = 2.0f;
-            debug_log("auto-spawn: SPAWN SUCCESS entity_id=" + std::to_string(id) +
-                      " ptr=" + to_hex(s_spawned_phantom));
-            any = true;
-            break;
-        }
-    }
-
-    if (!any) {
-        debug_log("auto-spawn: all candidates returned null; attempting dispatch_event injection");
-        std::string canary_err;
-        auto canary = sekiro106::DispatchCanary::create(canary_err);
-        if (!canary) {
-            debug_log("auto-spawn: dispatch canary create failed: " + canary_err);
+    // Net-player spawn via engine dispatch system (Path 1).
+    // Patches the two single-player online gates (FUN_141072fe0 and
+    // FUN_1408e47e0) to force online mode, then enqueues a type-0x32
+    // dispatch event via FUN_1408e6b50 with the net-player slot index as
+    // the entity ID. The per-frame update dequeues this event and calls
+    // FUN_140a4c910 to create a real ChrIns with a network module at +0x2038.
+    (void)candidates;  // unused — the 0x32 path uses slot index as entity ID
+    (void)is_host;     // unused — role is encoded in the dispatch record
+    std::string canary_err;
+    auto canary = sekiro106::DispatchCanary::create(canary_err);
+    if (canary) {
+        // Slot index 1 for the net player slot.
+        if (canary->enqueue_spawn(1u, 0.0f, 0.0f, 0.0f)) {
+            debug_log("auto-spawn: enqueue_spawn completed for slot 1");
+            Sekiro106UiOverlay::set_status("Spawn enqueued — check census log");
         } else {
-            for (auto id : candidates) {
-                if (canary->enqueue_spawn(id, 0.0f, 0.0f, 0.0f)) {
-                    debug_log("auto-spawn: dispatch enqueue accepted id=" + std::to_string(id));
-                } else {
-                    debug_log("auto-spawn: dispatch enqueue rejected for id=" + std::to_string(id));
-                    break;
-                }
-            }
+            debug_log("auto-spawn: enqueue_spawn failed (check log for gates/slab)");
+            Sekiro106UiOverlay::set_status("Spawn failed: enqueue rejected");
         }
+    } else {
+        debug_log("auto-spawn: dispatch canary create failed: " + canary_err);
+        Sekiro106UiOverlay::set_status("Spawn failed: canary init error");
     }
 }
 

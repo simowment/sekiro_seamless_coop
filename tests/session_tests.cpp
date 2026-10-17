@@ -481,6 +481,50 @@ void test_invalid_local_configuration() {
     CHECK(error == "test entropy failure");
 }
 
+void test_native_state_relay() {
+    auto network = std::make_shared<coop::LoopbackNetwork>();
+    auto clock_state = std::make_shared<coop::test::ManualClockState>();
+    coop::CoopSession host(std::make_unique<coop::LoopbackTransport>(network),
+                           std::make_unique<coop::test::ManualClock>(clock_state),
+                           std::make_unique<coop::NullLogger>(), coop::test::deterministic_random());
+    coop::CoopSession client(std::make_unique<coop::LoopbackTransport>(network),
+                             std::make_unique<coop::test::ManualClock>(clock_state),
+                             std::make_unique<coop::NullLogger>(), coop::test::deterministic_random());
+    std::string error;
+    CHECK(host.start(coop::test::configuration(coop::SessionRole::host), error));
+    auto client_config = coop::test::configuration(coop::SessionRole::client);
+    client_config.remote_port = host.bound_port();
+    CHECK(client.start(client_config, error));
+
+    const std::vector<std::byte> blob(76, std::byte{0x3C});
+    std::vector<std::byte> received;
+    host.queue_native_state(blob);
+    CHECK(host.stats().native_state_sent == 0);
+    CHECK(!client.pop_remote_native_state(received));
+
+    clock_state->now += 10ms;
+    client.tick(coop::test::player_state(2.0F));
+    host.tick(coop::test::player_state(1.0F));
+    client.tick(coop::test::player_state(2.0F));
+    CHECK(host.state() == coop::SessionState::connected);
+    CHECK(client.state() == coop::SessionState::connected);
+    CHECK((client.negotiated_capabilities() & coop::kCapabilityNativeState) != 0);
+    CHECK(!client.pop_remote_native_state(received));
+
+    host.queue_native_state({});
+    host.queue_native_state(std::vector<std::byte>(coop::kMaxNativeStateSize + 1, std::byte{1}));
+    CHECK(host.stats().native_state_sent == 0);
+
+    host.queue_native_state(blob);
+    CHECK(host.stats().native_state_sent == 1);
+    client.tick(std::optional<coop::PlayerState>{});
+    CHECK(client.stats().native_state_received == 1);
+    CHECK(client.pop_remote_native_state(received));
+    CHECK(received == blob);
+    CHECK(!client.pop_remote_native_state(received));
+    CHECK(client.stats().native_state_drops == 0);
+}
+
 }  // namespace
 
 int main() {
@@ -494,6 +538,7 @@ int main() {
     test_player_state_only_capability();
     test_host_goodbye_stops_client();
     test_invalid_local_configuration();
+    test_native_state_relay();
     if (failures != 0) {
         std::cerr << failures << " session test(s) failed\n";
         return 1;

@@ -48,6 +48,143 @@ using DICreateFn = HRESULT(WINAPI*)(HINSTANCE, DWORD, REFIID, LPVOID*, LPUNKNOWN
 DICreateFn g_real_dicreate   = nullptr;
 DWORD      g_di_resolve_err  = 0;
 
+// Mutex hook state
+using CreateMutexWFn = HANDLE(WINAPI*)(LPSECURITY_ATTRIBUTES, BOOL, LPCWSTR);
+using CreateMutexExWFn = HANDLE(WINAPI*)(LPSECURITY_ATTRIBUTES, LPCWSTR, DWORD, DWORD);
+using CreateMutexAFn = HANDLE(WINAPI*)(LPSECURITY_ATTRIBUTES, BOOL, LPCSTR);
+using CreateMutexExAFn = HANDLE(WINAPI*)(LPSECURITY_ATTRIBUTES, LPCSTR, DWORD, DWORD);
+
+CreateMutexWFn g_original_create_mutex_w = nullptr;
+CreateMutexExWFn g_original_create_mutex_ex_w = nullptr;
+CreateMutexAFn g_original_create_mutex_a = nullptr;
+CreateMutexExAFn g_original_create_mutex_ex_a = nullptr;
+
+HANDLE WINAPI HookedCreateMutexW(
+    LPSECURITY_ATTRIBUTES lpMutexAttributes,
+    BOOL                  bInitialOwner,
+    LPCWSTR               lpName
+) {
+    wchar_t name_buf[512] = {};
+    if (lpName) {
+        wcsncpy_s(name_buf, lpName, 400);
+        if (wcsstr(name_buf, L"Sekiro") != nullptr || wcsstr(name_buf, L"elden") != nullptr || wcsstr(name_buf, L"DarkSouls") != nullptr) {
+            wchar_t pid_suffix[32] = {};
+            swprintf_s(pid_suffix, L"_%u", GetCurrentProcessId());
+            wcscat_s(name_buf, pid_suffix);
+            lpName = name_buf;
+        }
+    }
+    return g_original_create_mutex_w(lpMutexAttributes, bInitialOwner, lpName);
+}
+
+HANDLE WINAPI HookedCreateMutexExW(
+    LPSECURITY_ATTRIBUTES lpMutexAttributes,
+    LPCWSTR               lpName,
+    DWORD                 dwFlags,
+    DWORD                 dwDesiredAccess
+) {
+    wchar_t name_buf[512] = {};
+    if (lpName) {
+        wcsncpy_s(name_buf, lpName, 400);
+        if (wcsstr(name_buf, L"Sekiro") != nullptr || wcsstr(name_buf, L"elden") != nullptr || wcsstr(name_buf, L"DarkSouls") != nullptr) {
+            wchar_t pid_suffix[32] = {};
+            swprintf_s(pid_suffix, L"_%u", GetCurrentProcessId());
+            wcscat_s(name_buf, pid_suffix);
+            lpName = name_buf;
+        }
+    }
+    return g_original_create_mutex_ex_w(lpMutexAttributes, lpName, dwFlags, dwDesiredAccess);
+}
+
+HANDLE WINAPI HookedCreateMutexA(
+    LPSECURITY_ATTRIBUTES lpMutexAttributes,
+    BOOL                  bInitialOwner,
+    LPCSTR                lpName
+) {
+    char name_buf[512] = {};
+    if (lpName) {
+        strncpy_s(name_buf, lpName, 400);
+        if (strstr(name_buf, "Sekiro") != nullptr || strstr(name_buf, "elden") != nullptr || strstr(name_buf, "DarkSouls") != nullptr) {
+            char pid_suffix[32] = {};
+            sprintf_s(pid_suffix, "_%u", GetCurrentProcessId());
+            strcat_s(name_buf, pid_suffix);
+            lpName = name_buf;
+        }
+    }
+    return g_original_create_mutex_a(lpMutexAttributes, bInitialOwner, lpName);
+}
+
+HANDLE WINAPI HookedCreateMutexExA(
+    LPSECURITY_ATTRIBUTES lpMutexAttributes,
+    LPCSTR                lpName,
+    DWORD                 dwFlags,
+    DWORD                 dwDesiredAccess
+) {
+    char name_buf[512] = {};
+    if (lpName) {
+        strncpy_s(name_buf, lpName, 400);
+        if (strstr(name_buf, "Sekiro") != nullptr || strstr(name_buf, "elden") != nullptr || strstr(name_buf, "DarkSouls") != nullptr) {
+            char pid_suffix[32] = {};
+            sprintf_s(pid_suffix, "_%u", GetCurrentProcessId());
+            strcat_s(name_buf, pid_suffix);
+            lpName = name_buf;
+        }
+    }
+    return g_original_create_mutex_ex_a(lpMutexAttributes, lpName, dwFlags, dwDesiredAccess);
+}
+
+void hook_iat(HMODULE target_module, const char* func_name, PROC new_func, PROC* old_func) {
+    auto dos_header = (PIMAGE_DOS_HEADER)target_module;
+    if (dos_header->e_magic != IMAGE_DOS_SIGNATURE) return;
+
+    auto nt_headers = (PIMAGE_NT_HEADERS)((BYTE*)target_module + dos_header->e_lfanew);
+    if (nt_headers->Signature != IMAGE_NT_SIGNATURE) return;
+
+    auto import_entry = nt_headers->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (import_entry.VirtualAddress == 0) return;
+
+    auto import_desc = (PIMAGE_IMPORT_DESCRIPTOR)((BYTE*)target_module + import_entry.VirtualAddress);
+
+    while (import_desc->Name) {
+        const char* name = (const char*)((BYTE*)target_module + import_desc->Name);
+        if (_stricmp(name, "kernel32.dll") == 0 ||
+            _strnicmp(name, "api-ms-win-core-synch-", 22) == 0) {
+            
+            auto thunk = (PIMAGE_THUNK_DATA)((BYTE*)target_module + import_desc->FirstThunk);
+            auto original_thunk = (PIMAGE_THUNK_DATA)((BYTE*)target_module + import_desc->OriginalFirstThunk);
+            while (thunk->u1.Function) {
+                const char* import_name = nullptr;
+                if (original_thunk && !(original_thunk->u1.Ordinal & IMAGE_ORDINAL_FLAG)) {
+                    auto import_by_name = (PIMAGE_IMPORT_BY_NAME)((BYTE*)target_module + original_thunk->u1.AddressOfData);
+                    import_name = (const char*)import_by_name->Name;
+                }
+                
+                if (import_name && strcmp(import_name, func_name) == 0) {
+                    DWORD old_protect;
+                    VirtualProtect(&thunk->u1.Function, sizeof(thunk->u1.Function), PAGE_READWRITE, &old_protect);
+                    if (old_func && !*old_func) {
+                        *old_func = (PROC)thunk->u1.Function;
+                    }
+                    thunk->u1.Function = (ULONGLONG)new_func;
+                    VirtualProtect(&thunk->u1.Function, sizeof(thunk->u1.Function), old_protect, &old_protect);
+                }
+                thunk++;
+                if (original_thunk) original_thunk++;
+            }
+        }
+        import_desc++;
+    }
+}
+
+void apply_multi_instance_hooks() noexcept {
+    HMODULE main_mod = GetModuleHandleW(nullptr);
+    if (!main_mod) return;
+    hook_iat(main_mod, "CreateMutexW", (PROC)HookedCreateMutexW, (PROC*)&g_original_create_mutex_w);
+    hook_iat(main_mod, "CreateMutexExW", (PROC)HookedCreateMutexExW, (PROC*)&g_original_create_mutex_ex_w);
+    hook_iat(main_mod, "CreateMutexA", (PROC)HookedCreateMutexA, (PROC*)&g_original_create_mutex_a);
+    hook_iat(main_mod, "CreateMutexExA", (PROC)HookedCreateMutexExA, (PROC*)&g_original_create_mutex_ex_a);
+}
+
 // -------------------------------------------------------------------
 // INI parsing helper — copy a NUL-terminated wide string into a fixed
 // char array, validating that every character is ASCII (0x00–0x7F).
@@ -418,6 +555,7 @@ BOOL WINAPI DllMain(HINSTANCE const inst, DWORD const reason,
     if (reason == DLL_PROCESS_ATTACH) {
         g_module = inst;
         DisableThreadLibraryCalls(inst);
+        apply_multi_instance_hooks();
     }
     return TRUE;
 }

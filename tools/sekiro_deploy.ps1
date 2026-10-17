@@ -35,8 +35,12 @@ if (-not $SourceRoot) {
 Write-Host "[sekiro_deploy] SourceRoot: $SourceRoot" -ForegroundColor Cyan
 
 # ----- Source paths (the four-file build payload) -----
-$src_runtime  = Join-Path $SourceRoot "build\msvc-x64-debug\bin\Debug\sekiro_coop_prototype.dll"
-$src_proxy    = Join-Path $SourceRoot "build\msvc-x64-debug\bin\Debug\dinput8.dll"
+$buildDir = "build\msvc-x64-debug"
+if (Test-Path (Join-Path $SourceRoot "build\msvc-x64-gns-debug\bin\Debug\sekiro_coop_prototype.dll")) {
+    $buildDir = "build\msvc-x64-gns-debug"
+}
+$src_runtime  = Join-Path $SourceRoot "$buildDir\bin\Debug\sekiro_coop_prototype.dll"
+$src_proxy    = Join-Path $SourceRoot "$buildDir\bin\Debug\dinput8.dll"
 $src_ini      = Join-Path $SourceRoot "config\sekiro_coop.ini"
 $src_manifest = Join-Path $SourceRoot "config\sekiro_coop_supported_builds.txt"
 

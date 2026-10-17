@@ -10,9 +10,12 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
+#include <vector>
 
 namespace coop {
 
@@ -46,6 +49,9 @@ struct SessionStats {
     std::uint64_t reconnects{};
     std::uint64_t delivery_downgrades{};
     std::uint64_t graceful_disconnects{};
+    std::uint64_t native_state_sent{};
+    std::uint64_t native_state_received{};
+    std::uint64_t native_state_drops{};
 };
 
 class CoopSession {
@@ -71,6 +77,8 @@ public:
     [[nodiscard]] const std::optional<PlayerState>& latest_remote_state() const noexcept {
         return latest_remote_state_;
     }
+    void queue_native_state(std::span<const std::byte> bytes);
+    bool pop_remote_native_state(std::vector<std::byte>& out);
     [[nodiscard]] const SessionStats& stats() const noexcept { return stats_; }
     [[nodiscard]] const std::string& last_error() const noexcept { return last_error_; }
     [[nodiscard]] std::uint64_t session_id() const noexcept { return session_id_; }
@@ -107,6 +115,7 @@ private:
     std::optional<Endpoint> peer_;
     std::optional<Endpoint> remote_endpoint_;
     std::optional<PlayerState> latest_remote_state_;
+    std::deque<std::vector<std::byte>> remote_native_states_;
     SessionStats stats_;
     std::string last_error_;
     std::uint64_t nonce_{};

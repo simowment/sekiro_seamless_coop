@@ -1,12 +1,23 @@
+#include "crash_telemetry.hpp"
 #include "runtime_abi.hpp"
 #include "sekiro_1_06_lifecycle_hook.hpp"
 #include "sekiro_1_06_local_player_reader.hpp"
-#include "sekiro_1_06_net_player_hook.hpp"
+#include "sekiro_1_06_player_factory.hpp"
+#include "sekiro_1_06_state_relay.hpp"
 #include "sekiro_1_06_peer_position.hpp"
+#include "sekiro_1_06_ui_overlay.hpp"
 #include "game_thread_mailbox.hpp"
+#include "supported_build_check.hpp"
 
 #if defined(COOP_HAS_GNS)
 #include "coop/gns_transport.hpp"
+#endif
+
+#if defined(COOP_HAS_STEAM)
+#include "coop/steam_transport.hpp"
+#include "coop/steam_lobby_manager.hpp"
+#include "coop/steam_api_dynamic.hpp"
+#include <steam_api.h>
 #endif
 
 #include <array>
@@ -29,7 +40,6 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#include <bcrypt.h>
 
 #include "coop/clock.hpp"
 #include "coop/logger.hpp"
@@ -40,18 +50,20 @@
 
 namespace {
 
+void debug_log(const std::string& msg) noexcept {
+    OutputDebugStringA((msg + "\n").c_str());
+    std::ofstream f("sekiro_coop_debug.log",
+                    std::ios::app);
+    if (f) {
+        f << msg << "\n";
+    }
+}
+
 // Worker tick interval — ~60 Hz
 constexpr auto kWorkerTickInterval = std::chrono::milliseconds{16};
 
 // Fixed build identifier for this project version
 constexpr const char* kBuildId = "sekiro-1.6.0.0";
-constexpr wchar_t kSupportedBuildsManifestName[] = L"sekiro_coop_supported_builds.txt";
-constexpr std::string_view kSupportedBuildsManifestHeader =
-    "sekiro-coop-supported-builds-v1";
-constexpr std::size_t kSha256DigestSize = 32;
-constexpr std::size_t kSha256HexSize = kSha256DigestSize * 2;
-constexpr std::size_t kMaxSupportedBuildsManifestSize = 64 * 1024;
-constexpr std::size_t kHashReadBufferSize = 64 * 1024;
 
 // -----------------------------------------------------------------------
 // Module-global state
@@ -59,6 +71,7 @@ constexpr std::size_t kHashReadBufferSize = 64 * 1024;
 
 std::atomic_bool g_initialized{false};
 std::atomic_bool g_worker_stop{false};
+std::atomic<std::uint32_t> g_role{kSekiroCoopRoleDisabled};
 HMODULE          g_module{};
 // ponytail: process-lifetime allocation avoids std::thread's terminating
 // destructor when the host exits without calling the explicit shutdown ABI.
@@ -67,20 +80,56 @@ std::mutex       g_mutex;          // protects session, cached status
 std::mutex       g_lifecycle_mutex; // serializes initialize / shutdown
 
 std::unique_ptr<coop::CoopSession> g_session;
+#if defined(COOP_HAS_STEAM)
+std::unique_ptr<coop::SteamLobbyManager> g_lobby_manager;
+#endif
 std::unique_ptr<Sekiro106LocalPlayerReader> g_local_player_reader;
-std::unique_ptr<Sekiro106NetPlayerHook> g_net_player_hook;
 bool g_hook_installed = false;
 
-// Net player hook installation state.
-// g_hook_install_requested is a one-shot guard: the worker sets it to true
-// when it first enqueues install_hook on the game thread. If install fails
-// (no network modules found), it is reset to false so the worker can retry
-// on a subsequent frame.
-std::atomic<bool> g_hook_install_requested{false};
-// Retry cooldown for install_hook — prevents log flooding at 60fps when
-// no network modules are found. Counts ticks since last attempt.
-std::atomic<int> g_hook_retry_cooldown{0};
-constexpr int kHookRetryIntervalTicks = 60;  // ~1 second at 60Hz
+// Remote avatar: once a peer is connected the worker asks the game thread to create it, retrying
+// every kAvatarRetryIntervalTicks until it exists (it can only be created while in the world).
+std::atomic<bool> g_avatar_ready{false};
+std::atomic<bool> g_avatar_request_pending{false};
+std::uint32_t g_avatar_retry_cooldown = 0;
+constexpr std::uint32_t kAvatarRetryIntervalTicks = 60;  // ~1 second at 60 Hz
+
+// Moves the engine's state messages between the relay and the session. Worker thread, g_mutex held.
+void pump_native_state(coop::CoopSession& session) {
+    // Wire blob: one byte of engine message type, then the message.
+    sekiro106::state_relay::StatePacket packet;
+    std::vector<std::byte> blob;
+    while (sekiro106::state_relay::pop_outbound(packet)) {
+        if (packet.size + 1 > coop::kMaxNativeStateSize) continue;
+        blob.resize(packet.size + 1);
+        blob[0] = static_cast<std::byte>(packet.type);
+        std::memcpy(blob.data() + 1, packet.bytes.data(), packet.size);
+        session.queue_native_state(blob);
+    }
+    while (session.pop_remote_native_state(blob)) {
+        if (blob.size() < 2 || blob.size() - 1 > packet.bytes.size()) continue;
+        packet.type = static_cast<std::uint32_t>(blob[0]);
+        if (!sekiro106::state_relay::is_relayed_type(packet.type)) continue;
+        packet.size = static_cast<std::uint32_t>(blob.size() - 1);
+        std::memcpy(packet.bytes.data(), blob.data() + 1, packet.size);
+        sekiro106::state_relay::push_inbound(packet);
+    }
+}
+
+void request_remote_avatar() {
+    if (g_avatar_ready.load() || g_avatar_request_pending.load()) return;
+    if (g_avatar_retry_cooldown > 0) {
+        --g_avatar_retry_cooldown;
+        return;
+    }
+    g_avatar_retry_cooldown = kAvatarRetryIntervalTicks;
+    g_avatar_request_pending.store(true);
+    GameThreadMailbox::instance().enqueue([]() noexcept {
+        g_avatar_ready.store(sekiro106::player_factory::ensure_remote_avatar());
+        g_avatar_request_pending.store(false);
+    });
+}
+
+SekiroCoopRuntimeConfig g_cached_config{};
 
 // Cached status fields copied from session under g_mutex so query_status
 // can read them without touching the session object.
@@ -110,210 +159,6 @@ void reset_status() {
     g_status_hook_installed = 0;
     g_status_hook_thread_id = 0;
     g_status_hook_calls = 0;
-}
-
-bool is_upper_hex_sha256(std::string_view value) noexcept {
-    if (value.size() != kSha256HexSize) return false;
-    for (const char character : value) {
-        const bool digit = character >= '0' && character <= '9';
-        const bool upper_hex = character >= 'A' && character <= 'F';
-        if (!digit && !upper_hex) return false;
-    }
-    return true;
-}
-
-bool is_profile_id(std::string_view value) noexcept {
-    if (value.empty() || value.size() > 64) return false;
-    for (const char character : value) {
-        const bool alphanumeric = (character >= 'a' && character <= 'z') ||
-                                  (character >= 'A' && character <= 'Z') ||
-                                  (character >= '0' && character <= '9');
-        if (!alphanumeric && character != '-' && character != '_' && character != '.') {
-            return false;
-        }
-    }
-    return true;
-}
-
-bool hash_file_sha256(const std::filesystem::path& path, std::string& digest,
-                    std::string& error) {
-    const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ,
-                                    nullptr, OPEN_EXISTING,
-                                    FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
-    if (file == INVALID_HANDLE_VALUE) {
-        error = "cannot open executable for hashing";
-        return false;
-    }
-
-    BCRYPT_ALG_HANDLE algorithm{};
-    BCRYPT_HASH_HANDLE hash{};
-    DWORD object_size{};
-    DWORD property_size{};
-    std::vector<UCHAR> hash_object;
-    std::array<UCHAR, kSha256DigestSize> hash_bytes{};
-    std::array<char, kHashReadBufferSize> buffer{};
-
-    auto cleanup = [&]() noexcept {
-        if (hash != nullptr) BCryptDestroyHash(hash);
-        if (algorithm != nullptr) BCryptCloseAlgorithmProvider(algorithm, 0);
-        CloseHandle(file);
-    };
-
-    if (BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) != 0 ||
-        BCryptGetProperty(algorithm, BCRYPT_OBJECT_LENGTH,
-                          reinterpret_cast<PUCHAR>(&object_size), sizeof(object_size),
-                          &property_size, 0) != 0 ||
-        object_size == 0) {
-        cleanup();
-        error = "cannot initialize SHA-256 provider";
-        return false;
-    }
-
-    hash_object.resize(object_size);
-    if (BCryptCreateHash(algorithm, &hash, hash_object.data(), object_size,
-                         nullptr, 0, 0) != 0) {
-        cleanup();
-        error = "cannot create SHA-256 hash";
-        return false;
-    }
-
-    while (true) {
-        DWORD count{};
-        if (!ReadFile(file, buffer.data(), static_cast<DWORD>(buffer.size()),
-                      &count, nullptr)) {
-            cleanup();
-            error = "cannot read executable for hashing";
-            return false;
-        }
-        if (count == 0) break;
-        if (
-            BCryptHashData(hash, reinterpret_cast<PUCHAR>(buffer.data()),
-                           count, 0) != 0) {
-            cleanup();
-            error = "cannot update executable SHA-256";
-            return false;
-        }
-    }
-    if (BCryptFinishHash(hash, hash_bytes.data(),
-                         static_cast<ULONG>(hash_bytes.size()), 0) != 0) {
-        cleanup();
-        error = "cannot finish executable SHA-256";
-        return false;
-    }
-    cleanup();
-
-    constexpr char kHexDigits[] = "0123456789ABCDEF";
-    digest.resize(kSha256HexSize);
-    for (std::size_t index = 0; index < hash_bytes.size(); ++index) {
-        const auto byte = hash_bytes[index];
-        digest[index * 2] = kHexDigits[byte >> 4U];
-        digest[index * 2 + 1] = kHexDigits[byte & 0x0FU];
-    }
-    return true;
-}
-
-bool verify_supported_build(std::string& profile_id, std::string& error) {
-    profile_id.clear();
-    std::array<wchar_t, 32'768> executable_path{};
-    const DWORD executable_length = GetModuleFileNameW(
-        nullptr, executable_path.data(), static_cast<DWORD>(executable_path.size()));
-    if (executable_length == 0 ||
-        executable_length >= static_cast<DWORD>(executable_path.size())) {
-        error = "cannot locate the host executable";
-        return false;
-    }
-
-    std::array<wchar_t, 32'768> runtime_path{};
-    const DWORD runtime_length = GetModuleFileNameW(
-        g_module, runtime_path.data(), static_cast<DWORD>(runtime_path.size()));
-    if (runtime_length == 0 ||
-        runtime_length >= static_cast<DWORD>(runtime_path.size())) {
-        error = "cannot locate the runtime module";
-        return false;
-    }
-
-    const std::filesystem::path manifest_path =
-        std::filesystem::path(runtime_path.data()).parent_path() /
-        kSupportedBuildsManifestName;
-    std::error_code size_error;
-    const auto manifest_size = std::filesystem::file_size(manifest_path, size_error);
-    if (size_error) {
-        error = "supported-build manifest is missing or unreadable";
-        return false;
-    }
-    if (manifest_size == 0 || manifest_size > kMaxSupportedBuildsManifestSize) {
-        error = "supported-build manifest size is invalid";
-        return false;
-    }
-
-    std::ifstream manifest(manifest_path, std::ios::binary);
-    if (!manifest) {
-        error = "supported-build manifest is unreadable";
-        return false;
-    }
-
-    std::string executable_hash;
-    if (!hash_file_sha256(executable_path.data(), executable_hash, error)) return false;
-
-    std::string line;
-    if (!std::getline(manifest, line)) {
-        error = "supported-build manifest is empty";
-        return false;
-    }
-    if (!line.empty() && line.back() == '\r') line.pop_back();
-    if (line != kSupportedBuildsManifestHeader) {
-        error = "supported-build manifest header is invalid";
-        return false;
-    }
-
-    std::vector<std::string> profiles;
-    std::vector<std::string> hashes;
-    bool supported = false;
-    std::size_t parsed_size = line.size() + 1;
-    while (std::getline(manifest, line)) {
-        parsed_size += line.size() + 1;
-        if (parsed_size > kMaxSupportedBuildsManifestSize) {
-            error = "supported-build manifest exceeds the size limit";
-            return false;
-        }
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        const auto separator = line.find(' ');
-        if (separator == std::string::npos || line.find(' ', separator + 1) != std::string::npos) {
-            error = "supported-build manifest record is malformed";
-            return false;
-        }
-        const std::string profile = line.substr(0, separator);
-        const std::string hash_text = line.substr(separator + 1);
-        if (!is_profile_id(profile) || !is_upper_hex_sha256(hash_text)) {
-            error = "supported-build manifest record is invalid";
-            return false;
-        }
-        for (std::size_t index = 0; index < profiles.size(); ++index) {
-            if (profiles[index] == profile || hashes[index] == hash_text) {
-                error = "supported-build manifest contains a duplicate";
-                return false;
-            }
-        }
-        profiles.push_back(profile);
-        hashes.push_back(hash_text);
-        if (hash_text == executable_hash) {
-            supported = true;
-            profile_id = profile;
-        }
-    }
-    if (!manifest.eof()) {
-        error = "supported-build manifest read failed";
-        return false;
-    }
-    if (profiles.empty()) {
-        error = "supported-build manifest has no records";
-        return false;
-    }
-    if (!supported) {
-        error = "host executable is not in the supported-build manifest";
-        return false;
-    }
-    return true;
 }
 
 #if defined(COOP_HAS_GNS)
@@ -389,90 +234,167 @@ void worker_main() {
 
             {
                 std::lock_guard<std::mutex> lock(g_mutex);
-                if (g_session) {
-                    std::optional<coop::PlayerState> state;
+                std::optional<coop::PlayerState> state;
 #if defined(SEKIRO_COOP_TEST_BUILD)
-                    coop::PlayerState placeholder{};
-                    placeholder.sample_time_ms = clamped;
-                    state = placeholder;
+                coop::PlayerState placeholder{};
+                placeholder.sample_time_ms = clamped;
+                state = placeholder;
 #else
-                    if (g_local_player_reader) state = g_local_player_reader->read();
+                if (g_local_player_reader) state = g_local_player_reader->read();
 #endif
+#if defined(COOP_HAS_STEAM) && !defined(SEKIRO_COOP_TEST_BUILD)
+                if (g_lobby_manager) {
+                    const std::uint32_t current_role = g_role.load();
+
+                    // Auto-create lobby on host after ~2s (one-time) for B testing.
+                    static bool s_auto_lobby_done = false;
+                    static std::uint64_t s_auto_lobby_tick = 0;
+                    if (current_role == kSekiroCoopRoleHost && !s_auto_lobby_done) {
+                        if (++s_auto_lobby_tick > 120) {  // ~2s at 60Hz
+                            s_auto_lobby_done = true;
+                            if (!g_lobby_manager->is_in_lobby()) {
+                                debug_log("[sekiro_coop] Auto-creating Steam lobby (host)...");
+                                Sekiro106UiOverlay::set_status("Creating lobby...");
+                                g_lobby_manager->create_lobby();
+                            }
+                        }
+                    }
+
+                    // F6 — Lobby action (host: create, client: join first).
+                    if (g_lobby_action_requested.exchange(false)) {
+                        if (current_role == kSekiroCoopRoleHost &&
+                            !g_lobby_manager->is_in_lobby()) {
+                            debug_log("[sekiro_coop] F6: Creating Steam lobby...");
+                            Sekiro106UiOverlay::set_status("Creating lobby...");
+                            g_lobby_manager->create_lobby();
+                        } else if (current_role == kSekiroCoopRoleClient &&
+                                   !g_lobby_manager->is_in_lobby()) {
+                            const auto lobbies = g_lobby_manager->discovered_lobbies();
+                            if (!lobbies.empty()) {
+                                debug_log("[sekiro_coop] F6: Joining lobby " +
+                                          std::to_string(lobbies[0].id) + ": " + lobbies[0].name);
+                                Sekiro106UiOverlay::set_status("Joining lobby...");
+                                g_lobby_manager->join_lobby(lobbies[0].id);
+                            } else {
+                                debug_log("[sekiro_coop] F6: No lobbies found");
+                                Sekiro106UiOverlay::set_status("No lobbies found — press F7 to search");
+                            }
+                        }
+                    }
+
+                    // F7 — Refresh lobby list (client).
+                    if (g_lobby_refresh_requested.exchange(false) &&
+                        current_role == kSekiroCoopRoleClient) {
+                        debug_log("[sekiro_coop] F7: Refreshing lobby list...");
+                        Sekiro106UiOverlay::set_status("Searching for lobbies...");
+                        g_lobby_manager->request_lobby_list();
+                    }
+
+                    // F8 — Manual spawn attempt.
+                    if (g_spawn_requested.exchange(false)) {
+                        const bool is_host = (current_role == kSekiroCoopRoleHost);
+                        Sekiro106UiOverlay::set_status("Attempting spawn...");
+                        GameThreadMailbox::instance().enqueue([is_host]() noexcept {
+                            Sekiro106LifecycleHook::attempt_auto_spawn({16777217u}, is_host);
+                        });
+                    }
+
+                    // Auto-start session when in lobby (needed for connection).
+                    if (current_role == kSekiroCoopRoleClient &&
+                        g_lobby_manager->is_in_lobby() && !g_session) {
+                        const std::uint64_t host_id = g_lobby_manager->host_steam_id();
+                        if (host_id != 0) {
+                            debug_log("[sekiro_coop] Client starting session to Host SteamID: " +
+                                      std::to_string(host_id));
+                            coop::SessionConfig session_config;
+                            session_config.role = coop::SessionRole::client;
+                            session_config.local_port = 0;
+                            session_config.remote_host = std::to_string(host_id);
+                            session_config.remote_port = 27050;
+                            session_config.display_name = g_cached_config.display_name;
+                            session_config.build_id = kBuildId;
+                            auto transport = std::make_unique<coop::SteamTransport>();
+                            auto session = std::make_unique<coop::CoopSession>(
+                                std::move(transport),
+                                std::make_unique<coop::SteadyClock>(),
+                                std::make_unique<coop::NullLogger>());
+                            std::string error;
+                            if (session->start(session_config, error)) {
+                                g_session = std::move(session);
+                                debug_log("[sekiro_coop] Client session started!");
+                                Sekiro106UiOverlay::set_status("Session connected");
+                            } else {
+                                debug_log("[sekiro_coop] error: session start failed: " + error);
+                                Sekiro106UiOverlay::set_status("Session failed");
+                            }
+                        }
+                    }
+
+                    // Update UI overlay with lobby state.
+                    if (g_lobby_manager->is_in_lobby()) {
+                        Sekiro106UiOverlay::set_lobby_info("In lobby");
+                    } else {
+                        Sekiro106UiOverlay::set_lobby_info("Not in lobby");
+                    }
+                    const auto lobbies = g_lobby_manager->discovered_lobbies();
+                    std::vector<std::string> lobby_names;
+                    lobby_names.reserve(lobbies.size());
+                    for (const auto& lobby : lobbies) {
+                        lobby_names.push_back(lobby.name);
+                    }
+                    Sekiro106UiOverlay::set_lobby_list(lobby_names);
+                }
+#endif
+                if (g_session) {
                     g_session->tick(state);
                     publish_session_status();
                     const auto current_state = g_session->state();
 
+                    // Update UI overlay with session state.
+                    {
+                        const char* state_str = "Unknown";
+                        switch (current_state) {
+                            case coop::SessionState::stopped:    state_str = "Stopped"; break;
+                            case coop::SessionState::listening:  state_str = "Listening"; break;
+                            case coop::SessionState::connecting: state_str = "Connecting"; break;
+                            case coop::SessionState::connected:  state_str = "Connected"; break;
+                            case coop::SessionState::failed:     state_str = "Failed"; break;
+                        }
+                        Sekiro106UiOverlay::set_session_state(state_str);
+                    }
+
 #if !defined(SEKIRO_COOP_TEST_BUILD)
                     if (current_state == coop::SessionState::connected) {
                         if (auto remote_state = g_session->latest_remote_state()) {
+                            // Update peer info in UI overlay.
+                            char peer_buf[256];
+                            std::snprintf(peer_buf, sizeof(peer_buf),
+                                          "pos=(%.1f, %.1f, %.1f) yaw=%.2f",
+                                          remote_state->position.x, remote_state->position.y,
+                                          remote_state->position.z, remote_state->yaw);
+                            Sekiro106UiOverlay::set_peer_info(peer_buf);
+
                             // Publish latest peer state to the cross-thread
                             // bridge so the lifecycle canary can drive the
                             // spawned phantom's transform on the game thread.
                             sekiro106::peer_position::set_latest(*remote_state);
 
-                            // Update the remote state for the callback.
-                            // This is thread-safe: set_remote_state uses an
-                            // atomic pointer to a static buffer.
-                            if (g_net_player_hook) {
-                                g_net_player_hook->set_remote_state(*remote_state);
-
-                                // Install the vtable hook on the game thread.
-                                // The hook patches an existing character's
-                                // network module vtable, replacing the
-                                // per-frame state callback with our own.
-                                // Retry with cooldown to prevent log flooding.
-                                // First attempt is immediate; subsequent
-                                // attempts wait kHookRetryIntervalTicks.
-                                if (g_hook_retry_cooldown.load(
-                                        std::memory_order_relaxed) > 0) {
-                                    g_hook_retry_cooldown.fetch_sub(1,
-                                        std::memory_order_relaxed);
-                                } else if (!g_hook_install_requested.exchange(true)) {
-                                    GameThreadMailbox::instance().enqueue(
-                                        []() noexcept {
-                                            if (g_net_player_hook &&
-                                                !g_net_player_hook->is_hooked()) {
-                                                if (!g_net_player_hook->install_hook()) {
-                                                    // No network modules found yet —
-                                                    // arm cooldown and reset.
-                                                    g_hook_install_requested
-                                                        .store(false);
-                                                    g_hook_retry_cooldown.store(
-                                                        kHookRetryIntervalTicks,
-                                                        std::memory_order_relaxed);
-                                                }
-                                            }
-                                        });
-                                }
-                            }
                         } else {
-                            // No remote state — clear the callback data.
-                            if (g_net_player_hook) {
-                                g_net_player_hook->clear_remote_state();
-                            }
+                            Sekiro106UiOverlay::set_peer_info("No peer data");
                         }
+                        request_remote_avatar();
+                        pump_native_state(*g_session);
                     } else {
                         sekiro106::peer_position::set_latest(std::nullopt);
-                        if (g_net_player_hook) {
-                            g_net_player_hook->clear_remote_state();
-                        }
+                        Sekiro106UiOverlay::set_peer_info("None");
                     }
 #endif
 
-                    // Auto-spawn on first transition to connected. We arm
-                    // the spawn attempt on the game thread via the mailbox
-                    // so FUN_140a4c910 / FUN_1408e6b50 only run from the
-                    // verified game-thread context. Cooldown inside the
-                    // hook prevents log flooding.
-                    static coop::SessionState s_previous_state = coop::SessionState::stopped;
-                    if (s_previous_state != current_state &&
-                        current_state == coop::SessionState::connected) {
-                        GameThreadMailbox::instance().enqueue([]() noexcept {
-                            Sekiro106LifecycleHook::attempt_auto_spawn(
-                                {11000500u, 11000100u, 11000200u, 10000u, 10000000u});
-                        });
-                    }
-                    s_previous_state = current_state;
+                    // Auto-spawn DISABLED — the vtable+0x98 function pointer
+                    // resolves to garbage in single-player. Spawning is
+                    // gated behind the manual F5 key in the lifecycle hook
+                    // until the correct engine function is identified.
+                    // GameThreadMailbox::instance().enqueue(...)
                 }
             }
 
@@ -540,10 +462,12 @@ int sekiro_coop_runtime_initialize(const SekiroCoopRuntimeConfig* config) noexce
             return 2;   // already initialised
         }
 
-        GameThreadMailbox::instance().clear();
-        g_hook_install_requested.store(false);
-        g_hook_retry_cooldown.store(0);
+        {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            g_cached_config = *config;
+        }
 
+        GameThreadMailbox::instance().clear();
         const std::uint32_t role = config->role;
 
         // Disabled role — publish initialized=1 with stopped session state
@@ -578,9 +502,19 @@ int sekiro_coop_runtime_initialize(const SekiroCoopRuntimeConfig* config) noexce
 
         std::string build_profile;
         std::string compatibility_error;
-        if (!verify_supported_build(build_profile, compatibility_error)) {
+        if (!verify_supported_build(g_module, build_profile, compatibility_error)) {
             return kSekiroCoopRuntimeUnsupportedBuild;
         }
+
+        // Arm crash reporting before any hook so a fault during setup is captured.
+        // Disarmed on every failure return below; kept on success until shutdown.
+        crash_telemetry::install(nullptr);
+        struct CrashTelemetryGuard {
+            bool armed = true;
+            ~CrashTelemetryGuard() {
+                if (armed) crash_telemetry::remove();
+            }
+        } crash_telemetry_guard;
 #if defined(SEKIRO_COOP_TEST_BUILD)
         if (build_profile != "test-harness") {
             return kSekiroCoopRuntimeUnsupportedBuild;
@@ -604,6 +538,35 @@ int sekiro_coop_runtime_initialize(const SekiroCoopRuntimeConfig* config) noexce
         g_hook_installed = true;
 #endif
 
+#if defined(COOP_HAS_STEAM) && !defined(SEKIRO_COOP_TEST_BUILD)
+        debug_log("[sekiro_coop] Initializing SteamAPI...");
+        if (!LoadSteamAPIDynamically()) {
+            debug_log("[sekiro_coop] error: failed to load steam_api64.dll dynamically!");
+            return 9;
+        }
+        if (!Dyn_SteamAPI_Init()) {
+            debug_log("[sekiro_coop] error: SteamAPI_Init failed! Ensure Steam is running.");
+            return 8;
+        }
+        debug_log("[sekiro_coop] SteamAPI_Init: Success");
+
+        g_lobby_manager = std::make_unique<coop::SteamLobbyManager>();
+        if (role == kSekiroCoopRoleHost) {
+            debug_log("[sekiro_coop] Host role: Press F6 to create lobby");
+            Sekiro106UiOverlay::set_status("Host: Press F6 to create lobby");
+        } else if (role == kSekiroCoopRoleClient) {
+            debug_log("[sekiro_coop] Client role: Press F7 to search, F6 to join");
+            Sekiro106UiOverlay::set_status("Client: Press F7 to search, F6 to join");
+            g_lobby_manager->request_lobby_list();
+        }
+        // Initialize the in-game UI overlay.
+        Sekiro106UiOverlay::init();
+        const char* role_str = "Disabled";
+        if (role == kSekiroCoopRoleHost) role_str = "Host";
+        else if (role == kSekiroCoopRoleClient) role_str = "Client";
+        Sekiro106UiOverlay::set_role(role_str);
+#endif
+
         // --- Build SessionConfig ---
         coop::SessionConfig session_config;
         session_config.role = (role == kSekiroCoopRoleHost)
@@ -622,7 +585,20 @@ int sekiro_coop_runtime_initialize(const SekiroCoopRuntimeConfig* config) noexce
 
         // --- Create session with default dependencies ---
         std::unique_ptr<coop::CoopSession> session;
-#if defined(COOP_HAS_GNS)
+        bool client_delayed_start = false;
+
+#if defined(COOP_HAS_STEAM) && !defined(SEKIRO_COOP_TEST_BUILD)
+        if (role == kSekiroCoopRoleHost) {
+            auto transport = std::make_unique<coop::SteamTransport>();
+            session = std::make_unique<coop::CoopSession>(
+                std::move(transport),
+                std::make_unique<coop::SteadyClock>(),
+                std::make_unique<coop::NullLogger>()
+            );
+        } else if (role == kSekiroCoopRoleClient) {
+            client_delayed_start = true;
+        }
+#elif defined(COOP_HAS_GNS)
         if (use_gns) {
             const auto gns_mode = (session_config.role == coop::SessionRole::host)
                                       ? coop::GnsMode::listener
@@ -639,32 +615,43 @@ int sekiro_coop_runtime_initialize(const SekiroCoopRuntimeConfig* config) noexce
         session = std::make_unique<coop::CoopSession>();
 #endif
 
-        std::string error;
-        if (!session->start(session_config, error)) {
-            session.reset();
-            OutputDebugStringA(("[sekiro_coop] runtime: session start failed: " +
-                                error + "\n").c_str());
-            return 4;
+        if (!client_delayed_start) {
+            std::string error;
+            bool started = session->start(session_config, error);
+#if !defined(COOP_HAS_STEAM) && !defined(COOP_HAS_GNS)
+            // Two game instances on one PC share sekiro_coop.ini. When the host port is already
+            // bound here, this instance joins the local host instead of failing.
+            if (!started && session_config.role == coop::SessionRole::host &&
+                session_config.local_port != 0) {
+                OutputDebugStringA(("[sekiro_coop] runtime: host start failed (" + error +
+                                    "); joining the local host instead\n").c_str());
+                session_config.role = coop::SessionRole::client;
+                session_config.remote_host = "127.0.0.1";
+                session_config.remote_port = session_config.local_port;
+                session_config.local_port = 0;
+                session = std::make_unique<coop::CoopSession>();
+                error.clear();
+                started = session->start(session_config, error);
+            }
+#endif
+            if (!started) {
+                session.reset();
+                OutputDebugStringA(("[sekiro_coop] runtime: session start failed: " +
+                                    error + "\n").c_str());
+                return 4;
+            }
         }
 
         // --- Store session, publish status, start worker ---
         // g_initialized is set ONLY after worker + session are fully set up.
         {
             std::lock_guard<std::mutex> lock(g_mutex);
-            g_session = std::move(session);
+            if (!client_delayed_start) {
+                g_session = std::move(session);
+            }
 #if !defined(SEKIRO_COOP_TEST_BUILD)
             g_local_player_reader = std::make_unique<Sekiro106LocalPlayerReader>(
                 std::move(*local_player_reader));
-            // Create the net player hook. The actual vtable patch happens
-            // later on the game thread when a remote player connects.
-            auto net_hook = Sekiro106NetPlayerHook::create(compatibility_error);
-            if (net_hook) {
-                g_net_player_hook = std::make_unique<Sekiro106NetPlayerHook>(
-                    std::move(*net_hook));
-            } else {
-                OutputDebugStringA(("[sekiro_coop] net player hook create failed: " +
-                                    compatibility_error + "\n").c_str());
-            }
 #endif
             publish_session_status();
         }
@@ -677,10 +664,12 @@ int sekiro_coop_runtime_initialize(const SekiroCoopRuntimeConfig* config) noexce
             g_status_hook_calls = Sekiro106LifecycleHook::call_count();
         }
 
+        g_role.store(role);
         g_worker_stop.store(false);
         g_worker = new std::thread(worker_main);
 
         g_initialized.store(true);
+        crash_telemetry_guard.armed = false;
         return 0;
 
     } catch (const std::exception& e) {
@@ -781,19 +770,10 @@ void sekiro_coop_runtime_shutdown() noexcept {
         // 3. Session stop/reset (no worker running), then status reset
         {
             std::lock_guard<std::mutex> lock(g_mutex);
-            // Uninstall the net player hook before removing the lifecycle
-            // hook. The uninstall writes to the game's vtable, which is
-            // safe from any thread (single 8-byte pointer write under
-            // VirtualProtect). If the game is mid-callback, the worst
-            // case is one frame of stale data.
-            if (g_net_player_hook) {
-                g_net_player_hook->uninstall_hook();
-                g_net_player_hook->clear_remote_state();
-                g_net_player_hook.reset();
-            }
-            g_hook_install_requested.store(false);
-            g_hook_retry_cooldown.store(0);
             g_session.reset();       // calls CoopSession::stop() in destructor
+#if defined(COOP_HAS_STEAM)
+            g_lobby_manager.reset();
+#endif
             g_local_player_reader.reset();
             if (g_hook_installed) {
                 Sekiro106LifecycleHook::uninstall();
@@ -803,7 +783,18 @@ void sekiro_coop_runtime_shutdown() noexcept {
             reset_status();
         }
 
+#if defined(COOP_HAS_STEAM) && !defined(SEKIRO_COOP_TEST_BUILD)
+        if (Dyn_SteamAPI_Shutdown) {
+            Dyn_SteamAPI_Shutdown();
+            debug_log("[sekiro_coop] SteamAPI_Shutdown complete");
+        }
+        Sekiro106UiOverlay::shutdown();
+#endif
+
+        crash_telemetry::remove();
+
         // 4. initialized = false last
+        g_role.store(kSekiroCoopRoleDisabled);
         g_initialized.store(false);
 
     } catch (const std::exception& e) {
