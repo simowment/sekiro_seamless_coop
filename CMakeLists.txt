@@ -131,6 +131,18 @@ add_executable(packet_inspect tools/packet_inspect.cpp)
 target_link_libraries(packet_inspect PRIVATE coop_core)
 coop_enable_warnings(packet_inspect)
 
+# Dear ImGui (vendored, MIT) for the in-game overlay; DX11 + Win32 backends only.
+add_library(coop_imgui STATIC
+    thirdparty/imgui/imgui.cpp
+    thirdparty/imgui/imgui_draw.cpp
+    thirdparty/imgui/imgui_tables.cpp
+    thirdparty/imgui/imgui_widgets.cpp
+    thirdparty/imgui/backends/imgui_impl_dx11.cpp
+    thirdparty/imgui/backends/imgui_impl_win32.cpp
+)
+target_include_directories(coop_imgui PUBLIC thirdparty/imgui)
+target_link_libraries(coop_imgui PUBLIC d3d11 dxgi d3dcompiler)
+
 add_library(sekiro_coop SHARED
     mod/game_thread_mailbox.cpp
     mod/mod_runtime.cpp
@@ -146,10 +158,11 @@ add_library(sekiro_coop SHARED
     mod/sekiro_1_06_state_relay.cpp
     mod/supported_build_check.cpp
     mod/game_mode.cpp
+    mod/game_overlay.cpp
     mod/sekiro_1_06_avatar_vitals.cpp
     mod/sekiro_1_06_ui_overlay.cpp
 )
-target_link_libraries(sekiro_coop PRIVATE coop_core)
+target_link_libraries(sekiro_coop PRIVATE coop_core coop_imgui)
 target_include_directories(sekiro_coop PRIVATE mod)
 target_compile_definitions(sekiro_coop PRIVATE SEKIRO_COOP_EXPORTS)
 if(COOP_ENABLE_GNS)
@@ -185,10 +198,11 @@ add_library(sekiro_coop_test_runtime SHARED
     mod/sekiro_1_06_state_relay.cpp
     mod/supported_build_check.cpp
     mod/game_mode.cpp
+    mod/game_overlay.cpp
     mod/sekiro_1_06_avatar_vitals.cpp
     mod/sekiro_1_06_ui_overlay.cpp
 )
-target_link_libraries(sekiro_coop_test_runtime PRIVATE coop_core)
+target_link_libraries(sekiro_coop_test_runtime PRIVATE coop_core coop_imgui)
 target_include_directories(sekiro_coop_test_runtime PRIVATE mod)
 target_compile_definitions(sekiro_coop_test_runtime PRIVATE
     SEKIRO_COOP_EXPORTS

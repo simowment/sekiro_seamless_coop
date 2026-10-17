@@ -1,0 +1,2 @@
+Dear ImGui v1.91.9 (commit 97428e8), https://github.com/ocornut/imgui, MIT (LICENSE.txt).
+Vendored unchanged: core files and the dx11 + win32 backends only.

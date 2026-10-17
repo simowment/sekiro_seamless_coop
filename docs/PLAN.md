@@ -1,6 +1,6 @@
 # Working Plan & Todo
 
-Updated: 2026-07-17
+Updated: 2026-10-18
 
 Single source of truth for what we're doing, what's blocked, and what's next.
 Reference docs (analysis notes, wiki) remain as evidence — this is the plan.
@@ -56,6 +56,89 @@ world session instead of per-boss summons).
       adopts it (today both sides read their own ini).
 - [ ] **Per-client save separation** — each player keeps their own progress; two instances on one
       PC must not autosave over the same slot.
+
+### 🧭 Feature roadmap (status as of 2026-10-18)
+
+Legend: ✅ verified live · 🟡 built, not verified live · ⬜ not started.
+Principle that has worked so far: reuse the engine's own netcode messages and systems; the host is
+authoritative for anything shared (enemies, world state), each player owns their own character.
+
+**Players (milestone B)**
+- ✅ Avatar spawn, render, exact position, animations (types 1 + 0x18), auto-spawn on connect.
+- ✅ PvP lock-on and hits (team 6 + collision listener); damage lands on the victim's machine.
+- ✅ HP mirrored onto the avatar (vitals message 0x80). 🟡 Posture mirror (value written, bar unchecked).
+- 🟡 Hide avatar on disconnect / show on reconnect. 🟡 Recreate avatar after area reload.
+- ⬜ **Deflect / block / posture break / deathblow in PvP.** Deflect is decided on the victim's
+  machine from the attacker avatar's synced animation, so it may already work; deathblows need a
+  "deathblow" event message so both sides play the grab and the victim dies.
+- ⬜ **Player death, resurrection, respawn at idol**: avatar plays death, hides while the peer is
+  in the loading screen, reappears at the peer's idol.
+- ⬜ **Appearance sync**: send the equipment record (engine type 0x0C, `FUN_1407c2c50` serialize /
+  `FUN_1407c4dd0` apply) on connect and on change; today the avatar copies the local look.
+- ⬜ **Prosthetics and projectiles**: shuriken/firecracker/flame vent are spawned by animation
+  events on each machine; check they appear and hit on the victim side.
+- ⬜ **Name over the avatar** (replace `FDP_MenuText(331101)`), co-op ally colour vs PvP enemy.
+
+**Enemies and bosses (milestone C, host-authoritative)**
+- ⬜ C1 **Enemy identity and state sync**: enemies come from map data, so the same enemy has the
+  same entity id on both machines. Host broadcasts HP / posture / dead for enemies near any
+  player; clients apply. Damage a client deals to an enemy is sent to the host, which applies it.
+- ⬜ C2 **Enemy movement/AI**: on clients drive enemies from the host. The engine still contains
+  `NetAIManipulator` (RTTI) — the native "remote-controlled AI" — to research first; fallback is
+  to relay position + animation like players.
+- ⬜ C3 **Aggro and targeting**: enemies must be able to target either player (host AI sees the
+  avatar of the client as a valid target: team relation + collision, partly done).
+- ⬜ C4 **Bosses**: boss = enemy + arena: fog gate entry for both, phase transitions, shared
+  deathblow marks, boss death → both get credit (event flags), memory/item drop per player.
+
+**World state (milestone D)**
+- ⬜ **Event flags**: doors, shortcuts, NPC quest steps, boss defeated — host sends changes,
+  client applies (needs the EventFlagMan reader/writer).
+- ⬜ **Item pickups**: each player keeps their own loot (Seamless-style); picked-up world items
+  disappear only for the one who took them, or per host flag — decide.
+- ⬜ **Idols, rest, fast travel**: resting resets enemies → must be host-driven; client travel
+  follows the host or is blocked while in session (decide).
+- ⬜ **Cutscenes and loading screens**: pause/hide the avatar, resync after.
+- ⬜ **Saves**: each player saves their own character; separate save slots for two local copies.
+
+**Session and UI**
+- ✅ ImGui overlay (Insert menu, F9 status line) inside the game frame.
+- ⬜ Mouse in the menu: suppress the game's `SetCursorPos` / `ClipCursor` while the menu is open
+  (IAT hook, like `PeekMessageW`) and show the system cursor.
+- ⬜ Steam lobbies + password, display name, mode switch **at runtime from the menu** (host
+  decides, sent in the handshake) — also removes relaunches when testing coop vs PvP.
+- ⬜ Native items (Seamless-style "bell" to host/join/leave) after the ImGui flow works.
+
+### 🧪 Batched live test session (target: 1 relaunch, 2 at most)
+
+Everything below is prepared offline first so one launch of both games covers it.
+
+**Prepare before launching (no game needed)**
+1. Build every feature to test into one DLL, each behind a runtime switch in the menu (mode
+   coop/PvP, avatar shown, appearance sync on/off, enemy sync on/off) so nothing needs a restart.
+2. A `Diagnostics` panel in the menu + a per-process JSON dump (`sekiro_coop_diag_<pid>.json`,
+   written on a key) with: relay counters per message type (sent / received / fed), local and
+   avatar position, team, HP, posture, draw mode, `+0x110`, nearest 10 enemies (entity id, HP,
+   posture, position, alive), and the last 32 event-flag changes. One file per game = one
+   snapshot of both sides after each step.
+3. Save prep: a save near enemies and a boss arena reachable quickly (or both instances start at
+   the Dilapidated Temple idol and fast-travel once).
+4. Test checklist below printed in the menu with a "mark step" button that writes a dump.
+
+**Run order inside one launch (both games side by side)**
+1. Join: client finds host, avatar appears, HUD and menu, mouse works in the menu.
+2. Movement, sprint, jump, grapple, crouch: positions within 0.3 m, animations match.
+3. Appearance: change an equipped prosthetic on one side, check it on the other.
+4. PvP (mode switch from the menu): lock-on both ways, hits, deflect, posture break, deathblow,
+   player death and respawn.
+5. Co-op (switch mode): no friendly damage, lock-on disabled on the ally.
+6. Enemies (travel together to the nearest enemies): HP/posture/death match on both sides,
+   client damage counts on host, enemy targets either player.
+7. Boss (if a boss is near the save): fog gate, phases, deathblow marks, death credit.
+8. World: open a door/shortcut and pick up an item on the host, check the client.
+9. Rest at an idol, fast travel, quit to menu and reload on one side: avatar hides and returns.
+10. Disconnect (close the client): host hides the avatar; relaunch the client = the only second
+    launch, also tests reconnect.
 
 ### 🟢 Spawn Investigation
 - [x] **Located spawn function** — `FUN_140a4c910` (RVA `0xA4C910`) is the engine spawn fn

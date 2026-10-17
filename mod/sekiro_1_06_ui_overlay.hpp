@@ -1,25 +1,20 @@
 #pragma once
 
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-
 #include <mutex>
 #include <string>
 #include <vector>
 
-// In-game text overlay rendered on top of the Sekiro window.
-// Uses a Win32 layered window (no D3D hooking) with GDI text.
-// Init/shutdown from the runtime lifecycle; render from the lifecycle canary.
+// In-game co-op UI drawn with Dear ImGui through game_overlay (inside the game's own frame).
+//   Insert  - open/close the co-op menu (session status, lobbies, host/join)
+//   F9      - show/hide the one-line status HUD
+// State setters are thread-safe and callable from any thread; drawing happens on the render thread.
 class Sekiro106UiOverlay {
 public:
-    // Create the overlay window and show it. Call from runtime init.
+    // Installs the overlay. Call once from runtime init.
     static bool init();
-
-    // Destroy the overlay window. Call from runtime shutdown.
+    // The overlay hooks stay in place for the life of the process; this only stops drawing.
     static void shutdown();
 
-    // State setters — thread-safe, callable from any thread.
     static void set_session_state(const char* state);
     static void set_role(const char* role);
     static void set_lobby_info(const char* info);
@@ -27,28 +22,20 @@ public:
     static void set_lobby_list(const std::vector<std::string>& lobbies);
     static void set_status(const char* msg);
 
-    // Toggle overlay visibility (F9 keybind).
+    // Status HUD visibility (F9).
     static void toggle_visible();
     [[nodiscard]] static bool is_visible();
 
-    // Called from the lifecycle canary (game thread) to redraw the overlay.
-    static void render();
-
 private:
-    static void create_window();
-    static void draw_overlay();
-    static HWND find_game_window();
+    static void draw(bool menu_open);
 
     static bool initialized_;
     static bool visible_;
-    static HWND hwnd_;
-    static HWND game_hwnd_;
     static std::mutex mtx_;
-
-    static char session_state_[64];
-    static char role_[32];
-    static char lobby_info_[256];
-    static char peer_info_[256];
+    static std::string session_state_;
+    static std::string role_;
+    static std::string lobby_info_;
+    static std::string peer_info_;
     static std::vector<std::string> lobby_list_;
-    static char status_[512];
+    static std::string status_;
 };

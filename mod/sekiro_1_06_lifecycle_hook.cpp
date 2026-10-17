@@ -363,8 +363,6 @@ extern "C" void sekiro106_lifecycle_canary() noexcept {
     if (f9 && !was_f9) Sekiro106UiOverlay::toggle_visible();
     was_f6 = f6; was_f7 = f7; was_f8 = f8; was_f9 = f9;
 
-    // Render the in-game UI overlay.
-    Sekiro106UiOverlay::render();
 
     // Drive the spawned phantom's position if one exists. Prefers the verified
     // peer state published by the worker via sekiro106::peer_position; falls

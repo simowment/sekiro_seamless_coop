@@ -9,6 +9,8 @@
 inline std::atomic<bool> g_lobby_action_requested{false};
 inline std::atomic<bool> g_lobby_refresh_requested{false};
 inline std::atomic<bool> g_spawn_requested{false};
+// Index into the discovered lobby list to join (set by the co-op menu), or -1.
+inline std::atomic<int> g_lobby_join_index{-1};
 
 // IAT hook on PeekMessageW that provides a confirmed game-thread entry point.
 // The detour calls sekiro106_lifecycle_canary() which records the call and

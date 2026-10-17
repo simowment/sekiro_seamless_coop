@@ -287,6 +287,19 @@ void worker_main() {
                         }
                     }
 
+                    // Co-op menu: join the chosen lobby.
+                    if (const int join_index = g_lobby_join_index.exchange(-1);
+                        join_index >= 0 && !g_lobby_manager->is_in_lobby()) {
+                        const auto lobbies = g_lobby_manager->discovered_lobbies();
+                        if (join_index < static_cast<int>(lobbies.size())) {
+                            const auto& lobby = lobbies[static_cast<std::size_t>(join_index)];
+                            debug_log("[sekiro_coop] Menu: joining lobby " +
+                                      std::to_string(lobby.id) + ": " + lobby.name);
+                            Sekiro106UiOverlay::set_status("Joining lobby...");
+                            g_lobby_manager->join_lobby(lobby.id);
+                        }
+                    }
+
                     // F7 — Refresh lobby list (client).
                     if (g_lobby_refresh_requested.exchange(false) &&
                         current_role == kSekiroCoopRoleClient) {
@@ -544,6 +557,10 @@ int sekiro_coop_runtime_initialize(const SekiroCoopRuntimeConfig* config) noexce
             return 7;
         }
         g_hook_installed = true;
+        if (!Sekiro106UiOverlay::init()) {
+            debug_log("[sekiro_coop] in-game overlay unavailable");
+        }
+        Sekiro106UiOverlay::set_role(role == kSekiroCoopRoleHost ? "Host" : "Client");
 #endif
 
 #if defined(COOP_HAS_STEAM) && !defined(SEKIRO_COOP_TEST_BUILD)
@@ -567,8 +584,6 @@ int sekiro_coop_runtime_initialize(const SekiroCoopRuntimeConfig* config) noexce
             Sekiro106UiOverlay::set_status("Client: Press F7 to search, F6 to join");
             g_lobby_manager->request_lobby_list();
         }
-        // Initialize the in-game UI overlay.
-        Sekiro106UiOverlay::init();
         const char* role_str = "Disabled";
         if (role == kSekiroCoopRoleHost) role_str = "Host";
         else if (role == kSekiroCoopRoleClient) role_str = "Client";
@@ -640,6 +655,7 @@ int sekiro_coop_runtime_initialize(const SekiroCoopRuntimeConfig* config) noexce
                 session = std::make_unique<coop::CoopSession>();
                 error.clear();
                 started = session->start(session_config, error);
+                Sekiro106UiOverlay::set_role("Client");
             }
 #endif
             if (!started) {
