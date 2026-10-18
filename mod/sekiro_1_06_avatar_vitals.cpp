@@ -102,11 +102,21 @@ void tick() noexcept {
     }
     const std::uintptr_t avatar_data = data_module(avatar, base);
     if (avatar_data == 0) return;
-    // Max values first, so the engine never sees a current value above its maximum.
-    write_value(avatar_data + kHpOffset + 4, g_remote[1].load());
-    write_value(avatar_data + kHpOffset, g_remote[0].load());
-    write_value(avatar_data + kPostureOffset + 4, g_remote[3].load());
-    write_value(avatar_data + kPostureOffset, g_remote[2].load());
+    // The engine recomputes the avatar's maxima from its own stats every frame (live: 100 HP, 0
+    // posture), so the peer's values are scaled to them: the bars show the peer's real ratio.
+    const auto scaled = [](std::int32_t value, std::int32_t peer_max, std::int32_t own_max) {
+        if (peer_max <= 0 || own_max <= 0) return 0;
+        const std::int64_t result = static_cast<std::int64_t>(value) * own_max / peer_max;
+        return static_cast<std::int32_t>(value > 0 && result == 0 ? 1 : result);
+    };
+    std::int32_t max_hp = 0, max_posture = 0;
+    if (read_value(avatar_data + kHpOffset + 4, max_hp) && max_hp > 0) {
+        write_value(avatar_data + kHpOffset, scaled(g_remote[0].load(), g_remote[1].load(), max_hp));
+    }
+    if (read_value(avatar_data + kPostureOffset + 4, max_posture) && max_posture > 0) {
+        write_value(avatar_data + kPostureOffset,
+                    scaled(g_remote[2].load(), g_remote[3].load(), max_posture));
+    }
 }
 
 void receive(const std::uint8_t* data, std::size_t size) noexcept {

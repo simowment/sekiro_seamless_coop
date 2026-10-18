@@ -2,7 +2,7 @@
 #include "runtime_abi.hpp"
 #include "sekiro_1_06_lifecycle_hook.hpp"
 #include "sekiro_1_06_local_player_reader.hpp"
-#include "sekiro_1_06_avatar_vitals.hpp"
+#include "mod_messages.hpp"
 #include "sekiro_1_06_player_factory.hpp"
 #include "sekiro_1_06_state_relay.hpp"
 #include "sekiro_1_06_peer_position.hpp"
@@ -108,9 +108,9 @@ void pump_native_state(coop::CoopSession& session) {
     while (session.pop_remote_native_state(blob)) {
         if (blob.size() < 2 || blob.size() - 1 > packet.bytes.size()) continue;
         packet.type = static_cast<std::uint32_t>(blob[0]);
-        if (packet.type == sekiro106::avatar_vitals::kMessageType) {
-            sekiro106::avatar_vitals::receive(
-                reinterpret_cast<const std::uint8_t*>(blob.data() + 1), blob.size() - 1);
+        if (mod_messages::dispatch(static_cast<std::uint8_t>(blob[0]),
+                                   reinterpret_cast<const std::uint8_t*>(blob.data() + 1),
+                                   blob.size() - 1)) {
             continue;
         }
         if (!sekiro106::state_relay::is_relayed_type(packet.type)) continue;
@@ -561,6 +561,7 @@ int sekiro_coop_runtime_initialize(const SekiroCoopRuntimeConfig* config) noexce
             debug_log("[sekiro_coop] in-game overlay unavailable");
         }
         Sekiro106UiOverlay::set_role(role == kSekiroCoopRoleHost ? "Host" : "Client");
+        mod_messages::set_is_host(role == kSekiroCoopRoleHost);
 #endif
 
 #if defined(COOP_HAS_STEAM) && !defined(SEKIRO_COOP_TEST_BUILD)
@@ -656,6 +657,7 @@ int sekiro_coop_runtime_initialize(const SekiroCoopRuntimeConfig* config) noexce
                 error.clear();
                 started = session->start(session_config, error);
                 Sekiro106UiOverlay::set_role("Client");
+                mod_messages::set_is_host(false);
             }
 #endif
             if (!started) {

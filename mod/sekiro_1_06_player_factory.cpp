@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <mutex>
 #include <string>
 
 // Exact-build facts. Profile: sekiro.exe 1.6.0.0, SHA-256
@@ -48,6 +49,9 @@ constexpr std::uintptr_t kPlayerSlotStride = 0x38;        // first qword of a sl
 constexpr std::int32_t kMaxPlausibleSlotCount = 64;
 constexpr std::uintptr_t kSlabSlotTableOffset = 0x10;     // in slab; pointer to PlayerGameData slots
 constexpr std::uintptr_t kSlabSlotStride = 0xA10;
+constexpr std::uintptr_t kSlabSlotCount = 5;
+constexpr std::uintptr_t kSlabSlotFlagsOffset = 0x20;    // in slab; pointer to one flag byte per slot
+constexpr std::uint8_t kSlabEquipmentChanged = 0x04;     // FUN_1407b8de0(slot, 1)
 constexpr std::uintptr_t kSessionContextMemberOffset = 0x3238;  // FUN_1408c50b0: global + 0x3238
 constexpr std::uintptr_t kEntityIdOffset = 0x08;          // in ChrIns
 constexpr std::uintptr_t kPlayerIdOffset = 0x70;          // in PlayerIns
@@ -470,9 +474,73 @@ std::atomic<bool> g_create_attempted{false};
 std::atomic<bool> g_player_initialized{false};
 // Game thread only: the avatar this module created and the world it was created in.
 std::uintptr_t g_avatar = 0;
+std::int32_t g_avatar_coop_team = -1;  // team the engine gave the avatar; used in co-op mode
 std::uintptr_t g_settling_local_player = 0;
 unsigned long long g_settling_since_ms = 0;
 std::atomic<bool> g_avatar_shown{true};
+
+// Appearance sync: our record goes out on change (and every kAppearanceResendMs); the peer's
+// record is applied to the avatar whenever it differs from what the avatar last received.
+constexpr unsigned long long kAppearanceResendMs = 5000;
+using EquipRecord = std::array<std::uint32_t, kEquipRecordSize / 4>;
+std::mutex g_peer_appearance_mutex;
+EquipRecord g_peer_appearance{};
+bool g_have_peer_appearance = false;
+EquipRecord g_applied_appearance{};   // game thread
+bool g_appearance_applied = false;    // game thread; reset when the avatar is recreated
+EquipRecord g_sent_appearance{};      // game thread
+unsigned long long g_next_appearance_send_ms = 0;
+
+void sync_appearance(const Context& context) noexcept {
+    std::uintptr_t local_data = 0;
+    alignas(16) EquipRecord local{};
+    if (read_value(context.local_player + kGameDataPointerOffset, local_data) && local_data != 0 &&
+        call_equip_record(context.base + kSerializeEquipRva, local_data, local.data()).returned) {
+        const unsigned long long now = GetTickCount64();
+        if (local != g_sent_appearance || now >= g_next_appearance_send_ms) {
+            state_relay::StatePacket packet;
+            packet.type = kAppearanceMessageType;
+            packet.size = static_cast<std::uint32_t>(kEquipRecordSize);
+            std::memcpy(packet.bytes.data(), local.data(), kEquipRecordSize);
+            state_relay::push_outbound(packet);
+            g_sent_appearance = local;
+            g_next_appearance_send_ms = now + kAppearanceResendMs;
+        }
+    }
+
+    if (!g_player_initialized.load() || context.created_player == 0) return;
+    alignas(16) EquipRecord peer{};
+    {
+        std::lock_guard lock(g_peer_appearance_mutex);
+        if (!g_have_peer_appearance) return;
+        peer = g_peer_appearance;
+    }
+    if (g_appearance_applied && peer == g_applied_appearance) return;
+    std::uintptr_t avatar_data = 0;
+    std::uint32_t avatar_id = 0;
+    if (!read_value(context.created_player + kGameDataPointerOffset, avatar_data) ||
+        avatar_data == 0 || !read_value(avatar_data + kGameDataIdOffset, avatar_id)) {
+        return;
+    }
+    g_applied_appearance = peer;
+    g_appearance_applied = true;
+    peer[0] = avatar_id;  // the apply step copies the id into the target; keep the avatar's own
+    if (!call_equip_record(context.base + kApplyEquipRva, avatar_data, peer.data()).returned) return;
+    // What the engine's type-0x0C receiver (FUN_1408d7930) does next: FUN_1407b8de0(slot, 1) sets
+    // bit 0x04 in the slab's per-slot flag bytes, which makes the engine rebuild the look.
+    std::uintptr_t slab = 0, slots = 0, flags = 0;
+    if (!read_value(context.base + kSlabGlobalRva, slab) || slab == 0 ||
+        !read_value(slab + kSlabSlotTableOffset, slots) || slots == 0 || avatar_data < slots ||
+        (avatar_data - slots) % kSlabSlotStride != 0 ||
+        !read_value(slab + kSlabSlotFlagsOffset, flags) || flags == 0) {
+        return;
+    }
+    const std::uintptr_t slot = (avatar_data - slots) / kSlabSlotStride;
+    std::uint8_t slot_flags = 0;
+    if (slot < kSlabSlotCount && read_value(flags + slot, slot_flags)) {
+        write_value(flags + slot, static_cast<std::uint8_t>(slot_flags | kSlabEquipmentChanged));
+    }
+}
 
 void run_create(Report& report, bool use_network_session, bool as_npc_player) noexcept {
     Context context;
@@ -677,6 +745,7 @@ void run_place(Report& report, float offset_x, float offset_z,
         }
         const CallOutcome initialized = call_init_player(context.base + kInitPlayerRva, player);
         if (call_raised(report, "init", initialized)) return;
+        read_value(player + kTeamTypeOffset, g_avatar_coop_team);
         if (!set_body_draw(report, context, player, true)) return;
         if (!attach_collision_listener(report, context, player)) return;
         g_player_initialized.store(true);
@@ -739,6 +808,7 @@ bool ensure_remote_avatar() noexcept {
         g_avatar = 0;
         g_create_attempted.store(false);
         g_player_initialized.store(false);
+        g_appearance_applied = false;
         state_relay::forget_remote();
     }
     if (!world_settled(context)) return false;
@@ -775,34 +845,33 @@ bool ensure_remote_avatar() noexcept {
 }
 
 void detail::maintain_remote_avatar() noexcept {
-    // Keep the body's draw flag in the requested state: the engine clears it again while it
-    // processes the placement request (PlayerIns+0x1AF5), and the runtime hides the avatar while
-    // no peer is connected.
-    if (g_player_initialized.load()) {
-        Report draw_report;
-        Context draw_context;
-        if (check_world(draw_report, draw_context) && draw_context.created_player != 0) {
-            std::uintptr_t asm_model = 0, entity = 0;
-            std::uint32_t flags = 0;
-            if (read_value(draw_context.created_player + kChrAsmModelOffset, asm_model) &&
-                asm_model != 0 && read_value(asm_model + kAsmDrawEntityOffset, entity) &&
-                entity != 0 && read_value(entity + kAsmDrawEntityFlagsOffset, flags) &&
-                ((flags & 1U) != 0) != g_avatar_shown.load()) {
-                set_body_draw(draw_report, draw_context, draw_context.created_player,
-                              g_avatar_shown.load());
-            }
-        }
-    }
+    Report report;
+    Context context;
+    if (!check_world(report, context)) return;
 
-    // PvP: keep the avatar on a hostile team (the engine re-derives ChrIns+0x74 on some events).
-    if (g_player_initialized.load() && game_mode() == GameMode::pvp) {
-        Report team_report;
-        Context team_context;
+    // Only while the session runs (the relay's local end is attached once the world settled).
+    if (state_relay::stats().local_attached) sync_appearance(context);
+
+    if (g_player_initialized.load() && context.created_player != 0) {
+        // Keep the body's draw flag in the requested state: the engine clears it again while it
+        // processes the placement request (PlayerIns+0x1AF5), and the runtime hides the avatar
+        // while no peer is connected.
+        std::uintptr_t asm_model = 0, entity = 0;
+        std::uint32_t flags = 0;
+        if (read_value(context.created_player + kChrAsmModelOffset, asm_model) && asm_model != 0 &&
+            read_value(asm_model + kAsmDrawEntityOffset, entity) && entity != 0 &&
+            read_value(entity + kAsmDrawEntityFlagsOffset, flags) &&
+            ((flags & 1U) != 0) != g_avatar_shown.load()) {
+            set_body_draw(report, context, context.created_player, g_avatar_shown.load());
+        }
+
+        // Team for the current mode: hostile in PvP, the engine's own (ally) team in co-op. The
+        // mode can change at runtime, and the engine re-derives ChrIns+0x74 on some events.
         std::int32_t team = 0;
-        if (check_world(team_report, team_context) && team_context.created_player != 0 &&
-            read_value(team_context.created_player + kTeamTypeOffset, team) &&
-            team != kPvpTeamType) {
-            write_value(team_context.created_player + kTeamTypeOffset, kPvpTeamType);
+        if (g_avatar_coop_team >= 0 && read_value(context.created_player + kTeamTypeOffset, team)) {
+            const std::int32_t wanted =
+                game_mode() == GameMode::pvp ? kPvpTeamType : g_avatar_coop_team;
+            if (team != wanted) write_value(context.created_player + kTeamTypeOffset, wanted);
         }
     }
 
@@ -816,6 +885,13 @@ void detail::maintain_remote_avatar() noexcept {
             state_relay::maintain(local_player);
         }
     }
+}
+
+void receive_appearance(const std::uint8_t* data, std::size_t size) noexcept {
+    if (data == nullptr || size != kEquipRecordSize) return;
+    std::lock_guard lock(g_peer_appearance_mutex);
+    std::memcpy(g_peer_appearance.data(), data, kEquipRecordSize);
+    g_have_peer_appearance = true;
 }
 
 }  // namespace sekiro106::player_factory

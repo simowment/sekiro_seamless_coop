@@ -73,16 +73,18 @@ authoritative for anything shared (enemies, world state), each player owns their
   "deathblow" event message so both sides play the grab and the victim dies.
 - ⬜ **Player death, resurrection, respawn at idol**: avatar plays death, hides while the peer is
   in the loading screen, reappears at the peer's idol.
-- ⬜ **Appearance sync**: send the equipment record (engine type 0x0C, `FUN_1407c2c50` serialize /
-  `FUN_1407c4dd0` apply) on connect and on change; today the avatar copies the local look.
+- 🟡 **Appearance sync** (mod message 0x82): each side serializes its equipment record
+  (`FUN_1407c2c50`) every 500 ms, sends it on change / every 5 s; the peer applies it to the avatar
+  (`FUN_1407c4dd0`). Whether the avatar's model refreshes on apply is the live question.
 - ⬜ **Prosthetics and projectiles**: shuriken/firecracker/flame vent are spawned by animation
   events on each machine; check they appear and hit on the victim side.
 - ⬜ **Name over the avatar** (replace `FDP_MenuText(331101)`), co-op ally colour vs PvP enemy.
 
 **Enemies and bosses (milestone C, host-authoritative)**
-- ⬜ C1 **Enemy identity and state sync**: enemies come from map data, so the same enemy has the
-  same entity id on both machines. Host broadcasts HP / posture / dead for enemies near any
-  player; clients apply. Damage a client deals to an enemy is sent to the host, which applies it.
+- 🟡 C1 **Enemy identity and state sync** (`sekiro_1_06_enemy_sync`, menu toggle, off by
+  default): host sends HP / posture of non-player characters within 60 m of either player every
+  250 ms (0x83); the client writes them and forwards its own HP/posture drops as damage (0x84).
+  Assumes equal entity ids on both machines — check with the diagnostics dump first.
 - ⬜ C2 **Enemy movement/AI**: on clients drive enemies from the host. The engine still contains
   `NetAIManipulator` (RTTI) — the native "remote-controlled AI" — to research first; fallback is
   to relay position + animation like players.
@@ -103,10 +105,11 @@ authoritative for anything shared (enemies, world state), each player owns their
 
 **Session and UI**
 - ✅ ImGui overlay (Insert menu, F9 status line) inside the game frame.
-- ⬜ Mouse in the menu: suppress the game's `SetCursorPos` / `ClipCursor` while the menu is open
-  (IAT hook, like `PeekMessageW`) and show the system cursor.
-- ⬜ Steam lobbies + password, display name, mode switch **at runtime from the menu** (host
-  decides, sent in the handshake) — also removes relaunches when testing coop vs PvP.
+- 🟡 Mouse in the menu: `ClipCursor` IAT hook releases the cursor while the menu is open.
+- 🟡 Mode switch and enemy-sync toggle **at runtime from the menu**; the host's values are sent
+  to the client every 2 s (0x81). 🟡 Diagnostics: menu button or `sekiro_coop_diag.trigger`
+  (write a new number into it: every running game writes `sekiro_coop_diag_<pid>.json`).
+- ⬜ Steam lobbies + password, display name.
 - ⬜ Native items (Seamless-style "bell" to host/join/leave) after the ImGui flow works.
 
 ### 🧪 Batched live test session (target: 1 relaunch, 2 at most)

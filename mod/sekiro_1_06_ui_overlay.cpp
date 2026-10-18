@@ -2,7 +2,9 @@
 
 #include "game_mode.hpp"
 #include "game_overlay.hpp"
+#include "sekiro_1_06_enemy_sync.hpp"
 #include "sekiro_1_06_lifecycle_hook.hpp"
+#include "sekiro_1_06_player_factory.hpp"
 
 #include "imgui.h"
 
@@ -99,6 +101,26 @@ void Sekiro106UiOverlay::draw(bool menu_open) {
     ImGui::Text("Lobby:    %s", lobby_info.c_str());
     if (!status.empty()) ImGui::TextWrapped("%s", status.c_str());
 
+    {
+        int mode_index = game_mode() == GameMode::pvp ? 1 : 0;
+        const bool is_client = role == "Client";
+        ImGui::BeginDisabled(is_client);
+        ImGui::TextUnformatted("Mode:");
+        ImGui::SameLine();
+        if (ImGui::RadioButton("Co-op", &mode_index, 0)) set_game_mode(GameMode::coop);
+        ImGui::SameLine();
+        if (ImGui::RadioButton("PvP", &mode_index, 1)) set_game_mode(GameMode::pvp);
+        bool enemy_sync = sekiro106::enemy_sync::enabled();
+        if (ImGui::Checkbox("Enemy sync (host HP/posture)", &enemy_sync)) {
+            sekiro106::enemy_sync::set_enabled(enemy_sync);
+        }
+        ImGui::EndDisabled();
+        if (is_client) {
+            ImGui::SameLine();
+            ImGui::TextDisabled("(set by the host)");
+        }
+    }
+
     ImGui::SeparatorText("Lobbies");
     if (ImGui::Button("Host session")) g_lobby_action_requested.store(true);
     ImGui::SameLine();
@@ -113,6 +135,11 @@ void Sekiro106UiOverlay::draw(bool menu_open) {
         ImGui::TextUnformatted(lobbies[static_cast<std::size_t>(index)].c_str());
         ImGui::PopID();
     }
+
+    ImGui::SeparatorText("Diagnostics");
+    if (ImGui::Button("Write diagnostics")) sekiro106::player_factory::request_diagnostics();
+    ImGui::SameLine();
+    ImGui::TextDisabled("sekiro_coop_diag_<pid>.json beside the DLL");
 
     ImGui::Separator();
     ImGui::TextDisabled("Insert: close   F9: status line");

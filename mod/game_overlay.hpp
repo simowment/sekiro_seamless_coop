@@ -6,7 +6,8 @@
 // ResizeBuffers in it (the vtable is shared by every swap chain of that DXGI class, so no game code
 // is patched). On the game's first Present the overlay attaches ImGui to the game's own device and
 // window, and subclasses the window procedure for input. Insert toggles the menu; while it is open
-// the overlay takes the mouse and keyboard (including raw input) away from the game.
+// the overlay takes the mouse and keyboard (including raw input) away from the game and releases
+// the cursor clip the game sets (ClipCursor import).
 
 namespace game_overlay {
 

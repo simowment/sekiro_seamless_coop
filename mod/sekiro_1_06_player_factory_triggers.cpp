@@ -1,14 +1,19 @@
 #include "sekiro_1_06_player_factory.hpp"
 
+#include "game_mode.hpp"
 #include "module_directory.hpp"
+#include "sekiro_1_06_enemy_sync.hpp"
 #include "sekiro_1_06_player_factory_internal.hpp"
 #include "sekiro_1_06_state_relay.hpp"
 
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <string>
+#include <vector>
 
 // Trigger-file experiments (E1 create, E2 place, E3 relay); see sekiro_1_06_player_factory.hpp.
 
@@ -21,7 +26,21 @@ using detail::Transform;
 
 constexpr unsigned long long kPollIntervalMs = 500;
 
-enum class Action { check, create, place, relay, relay_status };
+constexpr std::uintptr_t kEntityIdOffset = 0x08;       // in ChrIns
+constexpr std::uintptr_t kTeamTypeOffset = 0x74;       // in ChrIns
+constexpr std::uintptr_t kModulesOffset = 0x1FF8;      // in ChrIns
+constexpr std::uintptr_t kDataModuleOffset = 0x18;     // in the modules block
+constexpr std::uintptr_t kHpOffset = 0x130;            // in SprjChrDataModule: hp, max_hp
+constexpr std::uintptr_t kPostureOffset = 0x148;       // posture, max_posture
+constexpr std::uintptr_t kDrawModeOffset = 0x110;      // in ChrIns; -1 while placement is pending
+constexpr std::uintptr_t kChrAsmModelOffset = 0x2150;  // in PlayerIns
+constexpr std::uintptr_t kAsmDrawEntityOffset = 0x10;
+constexpr std::uintptr_t kAsmDrawEntityFlagsOffset = 0x840;  // bit 0 = draw
+constexpr std::size_t kNearestEnemyCount = 10;
+
+std::atomic<bool> g_diagnostics_requested{false};
+
+enum class Action { check, create, place, relay, relay_status, diagnostics };
 
 void report_relay_stats(Report& report) {
     const state_relay::Stats stats = state_relay::stats();
@@ -90,6 +109,90 @@ void run_relay_status(Report& report) noexcept {
     report.flag("ok", true);
 }
 
+void report_character(Report& report, const std::string& prefix, std::uintptr_t chr) {
+    using detail::read_value;
+    Transform transform;
+    if (detail::read_transform(chr, transform)) detail::report_transform(report, prefix, transform);
+    std::uint32_t entity_id = 0;
+    std::int32_t team = 0, draw_mode = 0;
+    if (read_value(chr + kEntityIdOffset, entity_id)) {
+        report.number((prefix + "_entity_id").c_str(), entity_id);
+    }
+    if (read_value(chr + kTeamTypeOffset, team)) report.number((prefix + "_team").c_str(), team);
+    if (read_value(chr + kDrawModeOffset, draw_mode)) {
+        report.number((prefix + "_draw_mode").c_str(), draw_mode);
+    }
+    std::uintptr_t modules = 0, data = 0;
+    std::int32_t vitals[4] = {};
+    if (read_value(chr + kModulesOffset, modules) && modules != 0 &&
+        read_value(modules + kDataModuleOffset, data) && data != 0 &&
+        read_value(data + kHpOffset, vitals[0]) && read_value(data + kHpOffset + 4, vitals[1]) &&
+        read_value(data + kPostureOffset, vitals[2]) &&
+        read_value(data + kPostureOffset + 4, vitals[3])) {
+        report.text((prefix + "_hp").c_str(),
+                    std::to_string(vitals[0]) + "/" + std::to_string(vitals[1]));
+        report.text((prefix + "_posture").c_str(),
+                    std::to_string(vitals[2]) + "/" + std::to_string(vitals[3]));
+    }
+    std::uintptr_t asm_model = 0, draw_entity = 0;
+    std::uint8_t draw_flags = 0;
+    if (read_value(chr + kChrAsmModelOffset, asm_model) && asm_model != 0 &&
+        read_value(asm_model + kAsmDrawEntityOffset, draw_entity) && draw_entity != 0 &&
+        read_value(draw_entity + kAsmDrawEntityFlagsOffset, draw_flags)) {
+        report.flag((prefix + "_body_drawn").c_str(), (draw_flags & 1) != 0);
+    }
+}
+
+// Every loaded character except the two players, nearest to the local player first.
+void report_nearest_characters(Report& report, const Context& context, const Transform& local) {
+    struct Entry {
+        float distance_sq;
+        std::uintptr_t chr;
+    };
+    std::vector<Entry> entries;
+    for (const std::uintptr_t chr : enemy_sync::list_characters()) {
+        Transform transform;
+        if (chr == context.local_player || chr == context.created_player ||
+            !detail::read_transform(chr, transform)) {
+            continue;
+        }
+        const float dx = transform.x - local.x, dy = transform.y - local.y,
+                    dz = transform.z - local.z;
+        entries.push_back({dx * dx + dy * dy + dz * dz, chr});
+    }
+    report.number("characters_loaded", static_cast<long long>(entries.size()));
+    const std::size_t shown = std::min(entries.size(), kNearestEnemyCount);
+    std::partial_sort(entries.begin(), entries.begin() + static_cast<std::ptrdiff_t>(shown),
+                      entries.end(),
+                      [](const Entry& a, const Entry& b) { return a.distance_sq < b.distance_sq; });
+    for (std::size_t index = 0; index < shown; ++index) {
+        report_character(report, "near" + std::to_string(index), entries[index].chr);
+    }
+}
+
+void run_diagnostics(Report& report) noexcept {
+    Context context;
+    report.text("mode", game_mode() == GameMode::pvp ? "pvp" : "coop");
+    report.flag("enemy_sync", enemy_sync::enabled());
+    if (!detail::check_world(report, context)) return;
+    report_relay_stats(report);
+    report_character(report, "local", context.local_player);
+    if (context.created_player != 0) report_character(report, "avatar", context.created_player);
+    float peer[3] = {};
+    if (state_relay::latest_inbound_position(peer)) {
+        report.real("peer_reported_x", peer[0]);
+        report.real("peer_reported_y", peer[1]);
+        report.real("peer_reported_z", peer[2]);
+    }
+    Transform local;
+    if (detail::read_transform(context.local_player, local)) {
+        report_nearest_characters(report, context, local);
+    }
+    report.number("tick_ms", static_cast<long long>(GetTickCount64()));
+    report.text("stage", "diagnostics");
+    report.flag("ok", true);
+}
+
 void write_report(const wchar_t* directory, Action action, const Report& report) noexcept {
     const wchar_t* name = L"sekiro_coop_e1_check.json";
     if (action == Action::create) name = L"sekiro_coop_e1_create.json";
@@ -99,6 +202,9 @@ void write_report(const wchar_t* directory, Action action, const Report& report)
     static const std::wstring s_status_name =
         L"sekiro_coop_e3_relay_status_" + std::to_wstring(GetCurrentProcessId()) + L".json";
     if (action == Action::relay_status) name = s_status_name.c_str();
+    static const std::wstring s_diag_name =
+        L"sekiro_coop_diag_" + std::to_wstring(GetCurrentProcessId()) + L".json";
+    if (action == Action::diagnostics) name = s_diag_name.c_str();
     const std::wstring path = std::wstring(directory) + L"\\" + name;
     std::ofstream stream(path, std::ios::binary | std::ios::trunc);
     if (stream) stream << report.json();
@@ -131,6 +237,25 @@ void poll_trigger_files() noexcept {
     }
 
     detail::maintain_remote_avatar();
+
+    // Shared trigger: never deleted, a new content means "dump now" for every game instance.
+    static std::wstring s_diag_trigger = std::wstring(s_directory) + L"\\sekiro_coop_diag.trigger";
+    static std::string s_diag_seen;
+    bool diagnostics = g_diagnostics_requested.exchange(false);
+    if (GetFileAttributesW(s_diag_trigger.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        char text[32] = {};
+        std::ifstream trigger_file(s_diag_trigger, std::ios::binary);
+        trigger_file.read(text, sizeof(text) - 1);
+        if (s_diag_seen != text) {
+            diagnostics = diagnostics || !s_diag_seen.empty();  // not on the first sighting
+            s_diag_seen = text;
+        }
+    }
+    if (diagnostics) {
+        detail::Report report;
+        run_diagnostics(report);
+        write_report(s_directory, Action::diagnostics, report);
+    }
 
     for (const Action action : {Action::check, Action::create, Action::place, Action::relay,
                                 Action::relay_status}) {
@@ -197,5 +322,7 @@ void poll_trigger_files() noexcept {
         return;  // at most one action per poll
     }
 }
+
+void request_diagnostics() noexcept { g_diagnostics_requested.store(true); }
 
 }  // namespace sekiro106::player_factory

@@ -14,11 +14,20 @@
 //   sekiro_coop_e3_relay.trigger   "<delay_ms> <offset_x>": feed the local player's own state
 //                                  packets to the created player (sekiro_1_06_state_relay)
 //   sekiro_coop_e3_relay_status.trigger  read-only: relay counters and both transforms
+//   sekiro_coop_diag.trigger       shared by every game instance: each one writes
+//                                  sekiro_coop_diag_<pid>.json whenever the file's content
+//                                  changes (write a new number to snapshot both games at once)
 //
 // Each action deletes its trigger file and writes sekiro_coop_<action>.json next to it.
 // At most one create is attempted per process.
 
+#include <cstddef>
+#include <cstdint>
+
 namespace sekiro106::player_factory {
+
+// Mod message carrying the sender's equipment record (the engine's type-0x0C record, 0xA0 bytes).
+inline constexpr std::uint8_t kAppearanceMessageType = 0x82;
 
 // Game thread. Creates (at most once per process) and initialises the avatar that shows the
 // peer, then attaches the state relay to the local player and the avatar. Returns true once the
@@ -27,6 +36,12 @@ bool ensure_remote_avatar() noexcept;
 
 // Any thread. Shows or hides the avatar's body; applied on the game thread within 500 ms.
 void set_remote_avatar_shown(bool shown) noexcept;
+
+// Any thread: the peer's equipment record; applied to the avatar on the game thread.
+void receive_appearance(const std::uint8_t* data, std::size_t size) noexcept;
+
+// Any thread. Writes sekiro_coop_diag_<pid>.json on the game thread within 500 ms.
+void request_diagnostics() noexcept;
 
 // Called from the lifecycle hook on the game thread. Throttled internally; cheap when no
 // trigger file exists.

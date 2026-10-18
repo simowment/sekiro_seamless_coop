@@ -1,5 +1,7 @@
 #include "game_overlay.hpp"
 
+#include "iat_patch.hpp"
+
 #define WIN32_LEAN_AND_MEAN
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -40,6 +42,40 @@ ID3D11DeviceContext* g_context = nullptr;
 ID3D11RenderTargetView* g_target = nullptr;
 bool g_ready = false;
 std::atomic<bool> g_menu_open{false};
+using ClipCursorFn = BOOL(WINAPI*)(const RECT* rect);
+using SetCursorPosFn = BOOL(WINAPI*)(int x, int y);
+using GetCursorPosFn = BOOL(WINAPI*)(POINT* point);
+ClipCursorFn g_original_clip_cursor = nullptr;
+SetCursorPosFn g_original_set_cursor_pos = nullptr;
+GetCursorPosFn g_original_get_cursor_pos = nullptr;
+std::atomic<long> g_game_cursor_x{0};
+std::atomic<long> g_game_cursor_y{0};
+
+// The game steers the camera with the mouse by recentring the cursor every frame (SetCursorPos,
+// GetCursorPos, ClipCursor; sekiro.exe imports). While the menu is open the cursor must move
+// freely: the game's clip and recentre requests are dropped, and the game reads back the position
+// it last asked for, so it sees no mouse movement. The overlay reads the real position through its
+// own import.
+BOOL WINAPI overlay_clip_cursor(const RECT* rect) {
+    if (g_menu_open.load()) return g_original_clip_cursor(nullptr);
+    return g_original_clip_cursor(rect);
+}
+
+BOOL WINAPI overlay_set_cursor_pos(int x, int y) {
+    g_game_cursor_x.store(x);
+    g_game_cursor_y.store(y);
+    if (g_menu_open.load()) return TRUE;
+    return g_original_set_cursor_pos(x, y);
+}
+
+BOOL WINAPI overlay_get_cursor_pos(POINT* point) {
+    if (g_menu_open.load() && point != nullptr) {
+        point->x = g_game_cursor_x.load();
+        point->y = g_game_cursor_y.load();
+        return TRUE;
+    }
+    return g_original_get_cursor_pos(point);
+}
 
 bool is_input_message(UINT message) {
     return message == WM_INPUT || (message >= WM_KEYFIRST && message <= WM_KEYLAST) ||
@@ -48,7 +84,9 @@ bool is_input_message(UINT message) {
 
 LRESULT CALLBACK overlay_wndproc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
     if (message == WM_KEYDOWN && wparam == kToggleKey && (lparam & (1 << 30)) == 0) {
-        g_menu_open.store(!g_menu_open.load());
+        const bool open = !g_menu_open.load();
+        g_menu_open.store(open);
+        if (open && g_original_clip_cursor != nullptr) g_original_clip_cursor(nullptr);
         return 0;
     }
     if (g_menu_open.load()) {
@@ -103,7 +141,14 @@ HRESULT STDMETHODCALLTYPE overlay_present(IDXGISwapChain* self, UINT sync, UINT 
     if (!g_ready) g_ready = attach(self);
     if (g_ready && g_target != nullptr && g_draw != nullptr) {
         const bool menu_open = g_menu_open.load();
-        ImGui::GetIO().MouseDrawCursor = menu_open;
+        ImGuiIO& io = ImGui::GetIO();
+        io.MouseDrawCursor = menu_open;
+        if (menu_open) {
+            // The game's DirectInput mouse can keep button messages from the window; read the
+            // buttons directly as well.
+            io.AddMouseButtonEvent(0, (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0);
+            io.AddMouseButtonEvent(1, (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0);
+        }
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
         ImGui::NewFrame();
@@ -175,6 +220,21 @@ bool install(DrawFn draw) noexcept {
                 g_original_present = reinterpret_cast<PresentFn>(original);
                 hooked = true;
             }
+        }
+    }
+    if (hooked) {
+        std::uintptr_t original = 0;
+        if (patch_import("user32.dll", "ClipCursor",
+                         reinterpret_cast<std::uintptr_t>(&overlay_clip_cursor), original)) {
+            g_original_clip_cursor = reinterpret_cast<ClipCursorFn>(original);
+        }
+        if (patch_import("user32.dll", "SetCursorPos",
+                         reinterpret_cast<std::uintptr_t>(&overlay_set_cursor_pos), original)) {
+            g_original_set_cursor_pos = reinterpret_cast<SetCursorPosFn>(original);
+        }
+        if (patch_import("user32.dll", "GetCursorPos",
+                         reinterpret_cast<std::uintptr_t>(&overlay_get_cursor_pos), original)) {
+            g_original_get_cursor_pos = reinterpret_cast<GetCursorPosFn>(original);
         }
     }
     if (swap_chain != nullptr) swap_chain->Release();

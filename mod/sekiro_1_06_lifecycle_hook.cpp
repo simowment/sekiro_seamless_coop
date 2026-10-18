@@ -1,9 +1,10 @@
 #include "sekiro_1_06_lifecycle_hook.hpp"
 #include "game_thread_mailbox.hpp"
+#include "iat_patch.hpp"
 #include "sekiro_1_06_character_spawner.hpp"
 #include "sekiro_1_06_dispatch_canary.hpp"
 #include "sekiro_1_06_peer_position.hpp"
-#include "sekiro_1_06_avatar_vitals.hpp"
+#include "mod_messages.hpp"
 #include "sekiro_1_06_player_factory.hpp"
 #include "sekiro_1_06_ui_overlay.hpp"
 
@@ -273,50 +274,6 @@ void handle_character_dump() noexcept {
     was_pressed = is_pressed;
 }
 
-bool patch_iat(const char* dll_name, const char* function_name, uintptr_t detour_address, uintptr_t& original_address) {
-    HMODULE base = GetModuleHandleW(nullptr);
-    if (!base) return false;
-
-    auto dos_header = reinterpret_cast<PIMAGE_DOS_HEADER>(base);
-    if (dos_header->e_magic != IMAGE_DOS_SIGNATURE) return false;
-
-    auto nt_headers = reinterpret_cast<PIMAGE_NT_HEADERS>(reinterpret_cast<uintptr_t>(base) + static_cast<std::uintptr_t>(dos_header->e_lfanew));
-    if (nt_headers->Signature != IMAGE_NT_SIGNATURE) return false;
-
-    IMAGE_DATA_DIRECTORY import_dir = nt_headers->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
-    if (import_dir.Size == 0) return false;
-
-    auto import_descriptor = reinterpret_cast<PIMAGE_IMPORT_DESCRIPTOR>(reinterpret_cast<uintptr_t>(base) + import_dir.VirtualAddress);
-
-    for (; import_descriptor->Name != 0; ++import_descriptor) {
-        const char* name = reinterpret_cast<const char*>(reinterpret_cast<uintptr_t>(base) + import_descriptor->Name);
-        if (_stricmp(name, dll_name) == 0) {
-            auto thunk = reinterpret_cast<PIMAGE_THUNK_DATA>(reinterpret_cast<uintptr_t>(base) + import_descriptor->FirstThunk);
-            auto original_thunk = reinterpret_cast<PIMAGE_THUNK_DATA>(reinterpret_cast<uintptr_t>(base) + import_descriptor->OriginalFirstThunk);
-
-            for (size_t i = 0; thunk[i].u1.Function != 0; ++i) {
-                const char* func_name = nullptr;
-                if (IMAGE_SNAP_BY_ORDINAL(original_thunk[i].u1.Ordinal)) {
-                    continue;
-                } else {
-                    auto import_by_name = reinterpret_cast<PIMAGE_IMPORT_BY_NAME>(reinterpret_cast<uintptr_t>(base) + original_thunk[i].u1.AddressOfData);
-                    func_name = import_by_name->Name;
-                }
-
-                if (func_name && strcmp(func_name, function_name) == 0) {
-                    DWORD old_protect = 0;
-                    if (VirtualProtect(&thunk[i].u1.Function, sizeof(uintptr_t), PAGE_READWRITE, &old_protect)) {
-                        original_address = thunk[i].u1.Function;
-                        thunk[i].u1.Function = detour_address;
-                        VirtualProtect(&thunk[i].u1.Function, sizeof(uintptr_t), old_protect, &old_protect);
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-    return false;
-}
 
 }  // namespace
 
@@ -348,7 +305,7 @@ extern "C" void sekiro106_lifecycle_canary() noexcept {
 #endif
     GameThreadMailbox::instance().drain_and_execute();
     sekiro106::player_factory::poll_trigger_files();
-    sekiro106::avatar_vitals::tick();
+    mod_messages::tick();
     handle_character_dump();
 
     // Keybinds — set coordination flags consumed by the worker thread.
@@ -535,7 +492,7 @@ bool Sekiro106LifecycleHook::install(std::uint32_t& error_code) noexcept {
         return false;
     }
 
-    if (!patch_iat("user32.dll", "PeekMessageW", reinterpret_cast<uintptr_t>(DetourPeekMessageW), reinterpret_cast<uintptr_t&>(s_original_peek_message_w))) {
+    if (!patch_import("user32.dll", "PeekMessageW", reinterpret_cast<uintptr_t>(DetourPeekMessageW), reinterpret_cast<uintptr_t&>(s_original_peek_message_w))) {
         error_code = 2;
         return false;
     }
@@ -549,7 +506,7 @@ bool Sekiro106LifecycleHook::uninstall() noexcept {
     }
     if (s_original_peek_message_w != nullptr) {
         uintptr_t unused = 0;
-        patch_iat("user32.dll", "PeekMessageW", reinterpret_cast<uintptr_t>(s_original_peek_message_w), unused);
+        patch_import("user32.dll", "PeekMessageW", reinterpret_cast<uintptr_t>(s_original_peek_message_w), unused);
     }
     s_installed.store(false, std::memory_order_release);
     return true;
