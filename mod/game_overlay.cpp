@@ -223,6 +223,15 @@ bool install(DrawFn draw) noexcept {
         }
     }
     if (hooked) {
+        // The game thread calls these while they are patched: the detours need the real functions
+        // before the import table points at them.
+        const HMODULE user32 = GetModuleHandleW(L"user32.dll");
+        g_original_clip_cursor =
+            reinterpret_cast<ClipCursorFn>(GetProcAddress(user32, "ClipCursor"));
+        g_original_set_cursor_pos =
+            reinterpret_cast<SetCursorPosFn>(GetProcAddress(user32, "SetCursorPos"));
+        g_original_get_cursor_pos =
+            reinterpret_cast<GetCursorPosFn>(GetProcAddress(user32, "GetCursorPos"));
         std::uintptr_t original = 0;
         if (patch_import("user32.dll", "ClipCursor",
                          reinterpret_cast<std::uintptr_t>(&overlay_clip_cursor), original)) {

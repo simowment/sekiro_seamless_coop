@@ -3,6 +3,7 @@
 #include "game_mode.hpp"
 #include "sekiro_1_06_avatar_vitals.hpp"
 #include "sekiro_1_06_enemy_sync.hpp"
+#include "sekiro_1_06_peer_name.hpp"
 #include "sekiro_1_06_player_factory.hpp"
 #include "sekiro_1_06_state_relay.hpp"
 
@@ -46,15 +47,21 @@ bool dispatch(std::uint8_t type, const std::uint8_t* data, std::size_t size) noe
         return true;
     }
     if (type == sekiro106::enemy_sync::kStatesMessageType ||
-        type == sekiro106::enemy_sync::kDamageMessageType) {
+        type == sekiro106::enemy_sync::kDamageMessageType ||
+        type == sekiro106::enemy_sync::kRecordsMessageType) {
         sekiro106::enemy_sync::receive(type, data, size);
         return true;
     }
+    if (type == sekiro106::peer_name::kMessageType) {
+        sekiro106::peer_name::receive(data, size);
+        return true;
+    }
     if (type == kSettingsType) {
-        // The host decides; a host ignores the client's view. Payload: mode, enemy sync.
-        if (size == 2 && !g_is_host.load()) {
+        // The host decides; a host ignores the client's view. Payload: mode, enemy sync, enemy AI.
+        if (size == 3 && !g_is_host.load()) {
             set_game_mode(data[0] == 1 ? GameMode::pvp : GameMode::coop);
             sekiro106::enemy_sync::set_enabled(data[1] != 0);
+            sekiro106::enemy_sync::set_ai_enabled(data[2] != 0);
         }
         return true;
     }
@@ -64,12 +71,14 @@ bool dispatch(std::uint8_t type, const std::uint8_t* data, std::size_t size) noe
 void tick() noexcept {
     sekiro106::avatar_vitals::tick();
     sekiro106::enemy_sync::tick(g_is_host.load());
+    sekiro106::peer_name::tick();
     const unsigned long long now = GetTickCount64();
     if (g_is_host.load() && now >= g_next_settings_ms) {
         g_next_settings_ms = now + kSettingsIntervalMs;
-        const std::uint8_t settings[2] = {
+        const std::uint8_t settings[3] = {
             static_cast<std::uint8_t>(game_mode() == GameMode::pvp ? 1 : 0),
-            static_cast<std::uint8_t>(sekiro106::enemy_sync::enabled() ? 1 : 0)};
+            static_cast<std::uint8_t>(sekiro106::enemy_sync::enabled() ? 1 : 0),
+            static_cast<std::uint8_t>(sekiro106::enemy_sync::ai_enabled() ? 1 : 0)};
         send(kSettingsType, settings, sizeof(settings));
     }
 }

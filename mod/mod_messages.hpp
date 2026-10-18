@@ -4,10 +4,12 @@
 // (engine types are below 0x4E). Wire blob: one byte of type, then the payload.
 //
 //   0x80  avatar vitals     (sekiro_1_06_avatar_vitals)
-//   0x81  session settings  host -> client: mode, enemy sync
+//   0x81  session settings  host -> client: mode, enemy sync, enemy AI
 //   0x82  appearance        equipment record of the sender's player (player_factory)
 //   0x83  enemy states      host -> client (enemy_sync)
 //   0x84  enemy damage      client -> host (enemy_sync)
+//   0x85  enemy AI records  host -> client (enemy_sync)
+//   0x86  player name       (peer_name)
 
 #include <cstddef>
 #include <cstdint>

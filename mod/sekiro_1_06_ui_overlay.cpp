@@ -4,11 +4,13 @@
 #include "game_overlay.hpp"
 #include "sekiro_1_06_enemy_sync.hpp"
 #include "sekiro_1_06_lifecycle_hook.hpp"
+#include "sekiro_1_06_peer_name.hpp"
 #include "sekiro_1_06_player_factory.hpp"
 
 #include "imgui.h"
 
 #include <atomic>
+#include <cstring>
 
 bool Sekiro106UiOverlay::initialized_ = false;
 bool Sekiro106UiOverlay::visible_ = true;
@@ -114,11 +116,33 @@ void Sekiro106UiOverlay::draw(bool menu_open) {
         if (ImGui::Checkbox("Enemy sync (host HP/posture)", &enemy_sync)) {
             sekiro106::enemy_sync::set_enabled(enemy_sync);
         }
+        ImGui::BeginDisabled(!enemy_sync);
+        bool enemy_ai = sekiro106::enemy_sync::ai_enabled();
+        if (ImGui::Checkbox("Enemy AI from host (experimental: froze the client)", &enemy_ai)) {
+            sekiro106::enemy_sync::set_ai_enabled(enemy_ai);
+        }
+        ImGui::EndDisabled();
         ImGui::EndDisabled();
         if (is_client) {
             ImGui::SameLine();
             ImGui::TextDisabled("(set by the host)");
         }
+    }
+
+    {
+        // Edited in place; applied (and sent to the peer) when the field loses focus or on Enter.
+        static char s_name[65] = {};
+        static bool s_editing = false;
+        if (!s_editing) {
+            const std::string name = sekiro106::peer_name::local_name();
+            strncpy_s(s_name, name.c_str(), _TRUNCATE);
+        }
+        ImGui::SetNextItemWidth(220.0f);
+        ImGui::InputText("Name", s_name, sizeof(s_name));
+        s_editing = ImGui::IsItemActive();
+        if (ImGui::IsItemDeactivatedAfterEdit()) sekiro106::peer_name::set_local_name(s_name);
+        const std::string peer = sekiro106::peer_name::peer_name();
+        ImGui::Text("Peer name: %s", peer.empty() ? "(none yet)" : peer.c_str());
     }
 
     ImGui::SeparatorText("Lobbies");

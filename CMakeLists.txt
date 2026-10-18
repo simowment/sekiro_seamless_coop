@@ -163,6 +163,7 @@ add_library(sekiro_coop SHARED
     mod/mod_messages.cpp
     mod/sekiro_1_06_avatar_vitals.cpp
     mod/sekiro_1_06_enemy_sync.cpp
+    mod/sekiro_1_06_peer_name.cpp
     mod/sekiro_1_06_ui_overlay.cpp
 )
 target_link_libraries(sekiro_coop PRIVATE coop_core coop_imgui)
@@ -206,6 +207,7 @@ add_library(sekiro_coop_test_runtime SHARED
     mod/mod_messages.cpp
     mod/sekiro_1_06_avatar_vitals.cpp
     mod/sekiro_1_06_enemy_sync.cpp
+    mod/sekiro_1_06_peer_name.cpp
     mod/sekiro_1_06_ui_overlay.cpp
 )
 target_link_libraries(sekiro_coop_test_runtime PRIVATE coop_core coop_imgui)
