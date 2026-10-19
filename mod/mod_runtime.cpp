@@ -3,6 +3,7 @@
 #include "sekiro_1_06_lifecycle_hook.hpp"
 #include "sekiro_1_06_local_player_reader.hpp"
 #include "mod_messages.hpp"
+#include "sekiro_1_06_avatar_vitals.hpp"
 #include "sekiro_1_06_player_factory.hpp"
 #include "sekiro_1_06_state_relay.hpp"
 #include "sekiro_1_06_peer_position.hpp"
@@ -116,6 +117,9 @@ void pump_native_state(coop::CoopSession& session) {
         if (!sekiro106::state_relay::is_relayed_type(packet.type)) continue;
         packet.size = static_cast<std::uint32_t>(blob.size() - 1);
         std::memcpy(packet.bytes.data(), blob.data() + 1, packet.size);
+        if (packet.type == sekiro106::state_relay::kStateMessageType) {
+            sekiro106::avatar_vitals::scale_state_hp(packet.bytes.data(), packet.size);
+        }
         sekiro106::state_relay::push_inbound(packet);
     }
 }

@@ -1,12 +1,10 @@
 # Sekiro 1.06 — Netplay Facts (consolidated, evidence-labelled)
 
-Analysis date: 2026-10-01
+Updated: 2026-10-19 (sections 1-4 from 2026-10-01).
 
-Single source of truth for the engine's native netplay path. It **supersedes**
-the contradictory claims in `SEKIRO_ONLINE_V205_SESSION_INIT.md` (the
-"+0x98 spawn target RESOLVED" and "Registration Function resolved" sections),
-`SEKIRO_1_06_NET_MODULE_GATE.md` (where it differs, below), `docs/PLAN.md`, and
-the comments in `mod/sekiro_1_06_dispatch_canary.*`.
+Single source of truth for the engine facts the mod relies on. It **supersedes** the
+contradictory claims in `SEKIRO_ONLINE_V205_SESSION_INIT.md`, `SEKIRO_1_06_NET_MODULE_GATE.md`
+and the comments in the dead `mod/sekiro_1_06_dispatch_canary.*`.
 
 Profile: `sekiro.exe` 1.6.0.0, SHA-256
 `23E174F006A79B56BC993F177109F75695BE73832694465C04FEFE94ECECDF90`. All
@@ -24,191 +22,26 @@ addresses are absolute VAs on image base `0x140000000` (RVA = VA − base).
 Decompile-only facts are never promoted to "verified" here; the project rule is
 that only reproduced, typed, guarded facts enter release hooks.
 
-## 1. Corrections to earlier notes
+## 1-4b. Native session stack (Static unless noted; not used by the mod)
 
-| Earlier claim | Correct fact | Evidence |
-| --- | --- | --- |
-| `FUN_1408e6b50` (`0x8E6B50`) is `register_net_player(mgr, session, 0x32, &desc, flags=1)` | It is a **dequeue**: `pop_event(mgr, session_key, type, out_buf, out_capacity)`. It returns 0 unless `net_module+0x18` is bound; otherwise it finds the session entry (`FUN_1408e4170`) and pops one queued event of `type` into `out_buf` (`FUN_1408ea440`), returning its size. The 5th argument is a **buffer capacity**, not flags; the pop only succeeds if the queued event size is `<=` capacity, so the code's `flags=1` cannot succeed for any event larger than one byte, even with a bound connection. | **Static** `FUN_1408e6b50`, `FUN_1408ea440` |
-| `FUN_14089bb20` registers the spawned char (post-spawn step) | It is `return 0;` — a stub. | **Static** |
-| The connection object at `net_module+0x18` is created "when a Steam P2P connection is established"; its creator is unknown | It is created by the engine's own **host** and **join** routines (section 3), through the network-library factory, and bound into `+0x18` by a ref-counted assign. | **Static** `FUN_141072030`, `FUN_141073050`, `FUN_141be0af0` |
-| Forcing the two "online gates" is enough to run the dispatch path | Not sufficient and dangerous. The enqueue (`FUN_1408e6fa0`) and the dequeue both require `net_module+0x18` bound; forcing only the gate drains type `0x32` against session entries that were never created, matching the documented host crash. | **Static** + **Live** (crash, per `SEKIRO_1_06_NET_MODULE_GATE.md`) |
+The mod relays engine messages over its own session instead of binding this stack; kept for
+reference.
 
-## 2. Net module (`DAT_143d948e8`, RVA `0x3D948E8`, size `0x388`)
-
-Constructed by `FUN_1410709f0`. The only `WRITE` sites of the global are
-`FUN_1408e0c00`, `FUN_1408e1640` (destructor) and the two debug creators in
-section 5 (**Static**). **Inferred:** the non-null pointer observed live in
-single-player therefore comes from `FUN_1408e0c00` (labelled the
-`FrpgSessionManager` constructor in `SEKIRO_1_06_NET_MODULE_GATE.md`).
-
-| Offset | Meaning | Evidence |
-| ---: | --- | --- |
-| `+0x18` | **Connection holder**: `{ ptr, lock }`. `ptr == 0` until a host/join succeeds. Constructed null by `FUN_141be0a60`. Valid-check `FUN_141be10c0`; ref-counted assign `FUN_141be0af0` (refcount at `obj+0x58`, add-ref `FUN_141be1820`, release `FUN_141be1830`); clear `FUN_141be12f0`. | Static |
-| `+0x184` | State: `0` offline (ctor), `1` host starting, `2` host start failed, `3` connected, `4` join in progress, `5` join failed, `6` set elsewhere (**Open**, who sets it) | Static: `FUN_141072030` sets 1/2, `FUN_141073050` sets 4/5, handler case `0x10` sets 3, case `10` sets 0 |
-| `+0x189` | "Network library initialised" flag; set by `FUN_141072980` only if `FUN_141becd70(1,1,ctx)` succeeds | Static |
-| `+0x178` | cleared on every host/join attempt (purpose **Open**) | Static |
-
-The holder's methods call through the connection object's vtable:
-`+0x28` send/enqueue (`FUN_141be1350`), `+0x30` notify (`FUN_141be0cb0`),
-`+0x38` (`FUN_141be0d30`), `+0x48` channel registration (`FUN_141be13f0`).
-**Static**
-
-Message handler `FUN_1410745f0(net_module, msg)` switches on `msg_type - 2`:
-type `0x12` → state `3`; type `0x0c` (and `0x07`/`0x08` when flagged) → state
-`0`; types `0x28`/`0x29` fill peer lists; type `0x39` → `FUN_1408e4dc0`. It is
-registered by `FUN_141072980` as a callback on the network library. **Static**
-
-## 3. The engine's native host and join entry points (new)
-
-| Function | Role | Behaviour (all **Static**) |
-| --- | --- | --- |
-| `FUN_141072030(net_module, float, int, byte)` | **Host** | If `+0x18` unbound: fetch the session object via `FUN_141bdeff0()->vtable[0x18]` (see section 3a — this *gets* an existing session object, it does not create one), assign into `+0x18`, set config entries (keys `0x80000001/2/6`, and keys `0..7` with values `10005 + 10000*i`), register channels (`FUN_141072d70`), state `1`, then `Start(config)` (`FUN_141be0bd0` → `FUN_141bf4a30`). On start failure: state `2`, clear. |
-| `FUN_141073050(net_module)` | **Join** | Same factory + assign, `FUN_1410751f0`, register channels, state `4`, then `Join(addr at +0x50)` (`FUN_141be1110` → `FUN_141bf5480`). On failure: state `5`, clear. |
-
-Callers (**Static**): host ← `FUN_1408e2080` (session-manager cluster),
-`FUN_140ae6040` and a vtable slot at `0x14403e898`; join ← `FUN_140ae3de0`,
-`FUN_141073030` and a vtable slot at `0x14403e97c`. **Inferred:** `FUN_140ae6040`
-and `FUN_140ae3de0` are debug code, since they sit beside the "okas test" creators
-in section 5; whether the session-manager caller `FUN_1408e2080` is reachable in
-retail is **Open**.
-
-The factory `FUN_141bec910` lazily creates the library singleton
-(`DAT_143f0fb80 = FUN_141bebf10()`) — real code, not a stub. **Static**
-
-No earlier attempt in this project called these routines.
-
-## 3a. The network library is Steam-backed (new, supersedes the "factory creates a connection" reading)
-
-**Static**, decompiled from `FUN_141bebf10`, `FUN_141bed5e0`, `FUN_141bec350`,
-`FUN_141bffd60/70`, `FUN_141c07f70`, `FUN_141c08300`, `FUN_141c07d30`:
-
-- The library is FromSoftware's **"NexusRevolution Main"** (`FUN_141bebf10`,
-  vtable `0x142e1fb40`; thread-affinity config key
-  `NexusRevolution2.Main.ThreadAffinityMask`). The factory interface used by the net
-  module is the sub-object at `library + 0x88` with vtable `0x142e1fb70`.
-- Factory slot `+0x18` (`FUN_141bec350`) is **`get_session_object(id)`**: it asks the
-  SessionManager at `library+0x98` (`vtable[0x40](&out, id)`), requires
-  `library+0xB0 != 0` (the flag stored by init), runs two checks on the object
-  (`vtable[8]`, `vtable[0x10]`), registers it in the repository at `library+0xB8`
-  (`FUN_141c001a0`) and returns it in a ref-counted holder. Source path in its error
-  string: `..\..\source\matching\SessionManager.cpp`.
-- Library init `FUN_141bed5e0(lib, flag)`: `flag == 0` → `FUN_141bffd60()` which is a
-  **stub returning 0** (non-Steam variant removed); `flag != 0` → `FUN_141bffd70()`,
-  which builds a **Steam** SessionManager (`FUN_141c07f70`, from
-  `..\..\source\matching\steam\SteamFactory.cpp`) and a
-  `SteamSessionManagerRepository` (`FUN_141c08300`). The net module calls init with
-  `flag = 1` (`FUN_141072980` → `FUN_141becd70(1,1,ctx)`), so retail takes the Steam
-  path.
-- `FUN_141bf4a30` (**Start**) and `FUN_141bf5480` (**Join**) are *asynchronous*: each
-  allocates a command object (`0x238` bytes, `FUN_141bf40c0`), sets its kind (`7` =
-  start, `8` = join), stamps a sequence number and posts it to the library queue
-  (`FUN_141bfca80`). They are non-virtual member functions of a session class whose
-  instance is at least `0x390` bytes.
-- **Inferred:** the dormant online stack in retail is a working Steam
-  matching/session layer (lobbies/P2P) with the gameplay-level handlers stripped. That
-  is consistent with the reference mod depending on real Steam and with its need to
-  patch engine function pointers. It also means the engine's *own* host/join is tied to
-  real Steam and cannot carry our direct-IP transport as-is.
-- **Live (2026-10-13, single-player, sekiro.exe 1.6.0.0, PID 37832, `tools/sekiro_netplay_probe.py`):**
-  the Steam SessionManager and repository are constructed (vtables match), the library
-  vtable and factory vtable match, `library+0xB0` = 1, `net_module+0x189` = 1. The probe
-  is read-only and exited 0. A 25-second read-only sample (every 5 s) showed no change in
-  net state, holder, dispatch mode, or online flags while idle in single-player.
-
-## 4. Dispatch queue gating
-
-- `FUN_1408e6fa0(mgr, session_key, type, buf, size)` — **enqueue**. Requires
-  `net_module+0x18` bound, more than one session entry (`FUN_1408e3e60 > 1`), a
-  valid session key, and `size + 8 <= 0x5000`; then `conn->vtable[0x28]`. If the
-  send fails and `type > 6`, a copy is stored in the manager's pending list
-  (`FUN_1408e6840`). **Static**
-- `FUN_1408ea440(entry, type, out, capacity)` — pops one event of `type`
-  (`< 0x4e`). Allowed when the online gate `FUN_1408e47e0(mgr)` is true **or**
-  `type` is in the always-allowed set `{7..0xd, 0x10, 0x11, 0x1e, 0x21, 0x23,
-  0x28, 0x36, 0x48..0x4c}`. Type `0x32` is **not** in that set. **Static**
-- Entity lookup `FUN_140a49f90(WorldChrMan, id)` decodes `id` as
-  `(category = id >> 28, index = low bits)` and indexes the manager's per-type
-  table at `+0x518 + category*8`; it returns null for unregistered ids. **Static**
-
-## 4a. Receive path, wire format and per-frame users of the bound object (new)
-
-All **Static** (decompiled this session).
-
-**Wire format** (`FUN_1408e6fa0` writes it, `FUN_1408ea590` reads it): every message is
-`{ u32 type; u32 length; u8 payload[length] }`, total `length + 8` bytes, with
-`type < 0x4e`. The enqueue stages it at `DAT_143d67cd0` (type), `+4` (length), `+8`
-(payload) and hands `length + 8` bytes to `conn->vtable[0x28]`.
-
-**Receive** — `FUN_1408e60c0(mgr, session_key, msg_class, bytes, len)` is the native
-"message arrived" entry. It requires the connection bound (`FUN_141072fe0`), finds the
-session entry for `session_key` in the manager's list at `mgr+0x50` (`FUN_1408e4170`),
-then calls `FUN_1408ea590(entry, msg_class == 2, bytes, len)`:
-
-- mode `0` (whole message): requires `len == payload_length + 8`, `type < 0x4e` and
-  `FUN_1408e49f0(mgr, type) == 0`; copies the payload into a 16-byte record and appends it
-  to `*(entry + 0x48)[type]`; the list is capped at **20** entries (oldest dropped).
-- mode `1` (stream): reassembles fragmented messages into the same lists.
-
-`FUN_1408e49f0(mgr, type)` returns 1 (type not queued) when `mgr+0xDC != 5` and `type`
-is `1`, `4`, `5` or `0x12..0x14`. So **`dispatch_manager+0xDC == 5` means "online"**; the
-"online gate" `FUN_1408e47e0` is exactly that comparison — a plain integer in the
-dispatch manager, not a net-module state. (Who writes it is **Open**.)
-
-**Drain** — `FUN_1408e6d20(mgr, type, buf, cap)` requires net-module state `3` or `6`
-(`FUN_141072f80` / `FUN_141072f00`) and a non-empty local session key at
-`net_module+0x120`, then calls the dequeue `FUN_1408e6b50(mgr, net_module+0x120, type,
-buf, cap)`.
-
-**Per-frame users of the `+0x18` holder** (what a stand-in object must survive):
-
-| Caller | Holder method | Object access |
-| --- | --- | --- |
-| outbound flush `FUN_141074e80`, `FUN_1408e69d0` | send `FUN_141be1350` | `ptr->vtable[0x28](this, is_unreliable?, key, buf, size)` |
-| same | notify `FUN_141be0cb0` | `ptr->vtable[0x30](this, key)` |
-| net-module update `FUN_141073ce0`, game per-frame `FUN_140a6c8d0` (when `FUN_1408e48a0(mgr)`) | `FUN_141be0d30` | `ptr->vtable[0x38]()` |
-| `FUN_141072d70` (host/join channel setup) | `FUN_141be13f0` | `ptr->vtable[0x48](this, channel_set)` |
-| `FUN_141062ac0` | `FUN_141be0c50` | **non-virtual** `FUN_141bf4bc0(ptr)`: locks `ptr+0x388`, reads flag `ptr+0x2CC` and state `ptr+0xE8`, may call `ptr->vtable[0x140]` |
-
-**Inferred:** a stand-in connection object would need a real-sized (>= `0x390` bytes),
-zero-initialised block with a valid lock at `+0x388`, ref-count at `+0x58`, and a vtable
-implementing slots `0x28/0x30/0x38/0x48` (and `0x140`). Whether `FUN_141062ac0` runs
-every frame is **Open**.
-
-## 4b. Session-flow state machine and library messages (new)
-
-All **Static**. The dispatch manager (`DAT_143d67c90`) carries a session mode at `+0xDC`;
-the library delivers *messages* to it through `FUN_1408e6170(mgr, msg)`.
-
-Writers of `mgr+0xDC` (found with `tools/ghidra_export.ps1 -Mode FieldStores`, region
-`0x1408d0000-0x1408f0000`) and their callers:
-
-| Mode written | Setter | Called from |
-| ---: | --- | --- |
-| `5` | `FUN_1408e7750` (also walks `mgr+0xB0` list into `FUN_1408d9350`, then `FUN_1408aec90`) | `FUN_140a6d270` per-frame step, only when mode is `4` |
-| `5` | `FUN_1408e4de0` | message type `7` with success flag (`FUN_1408e6170`) |
-| `4` | `FUN_1408e77b0` | `FUN_14067cea0` (per-frame step; condition: `FUN_1408e4730(mgr)` or a state check) |
-| `3` | `FUN_1408e77c0` | `FUN_14089dff0`, `FUN_1408dd030` |
-| `2` | inside `FUN_1408e77e0` | — |
-| `1` | `FUN_1408e5230` | message types `8`/`9` with success flag |
-| var | `FUN_1408e5b70` | failure/disconnect paths (message `7`/`8`/`9` failure, `0xC`) |
-
-Predicates: `FUN_1408e4b40/4b30/4b20/4b10/47e0` test mode `== 1/2/3/4/5`. The meaning of
-modes `1`–`3` is **Open**; mode `5` is "online" for the gates in section 4a.
-
-**Library message object** (what `FUN_1408e6170` and the net-module handler `FUN_1410745f0`
-read): `u32 type @+0x00`, `u8 flag @+0x04` (success), `u32 value @+0x08`, sub-objects at
-`+0x20`, `+0xB8`, `+0xD8`, `+0x158`, and a pointer at `+0x1B8` (accessors
-`FUN_141bdd180/210/1b0/1a0/1d0/200/1e0/1f0`). Types handled by `FUN_1408e6170`: `2`, `3`,
-`5`, `6` (flag bytes at `mgr+0x114/0x116`), `7` (start result), `8`/`9` (join result),
-`0xC` (disconnect), `0xE`, `0xF`, `0x1E`, `0x22`. The same message stream drives the net
-module (type `0x12` → state `3`, section 2). Start/Join commands (kinds `7` and `8`,
-section 3a) produce the matching `7` / `8` results.
-
-**Inferred:** the whole native "online" condition is *data*: library messages feed two
-state machines (net module `+0x184`, dispatch manager `+0xDC`) plus a bound connection
-holder (`net_module+0x18`). A Steam-free session could in principle be produced by
-delivering synthetic messages to the two handlers and providing a stand-in connection
-object (section 4a); nothing here has been executed.
+- **Dispatch queue** `DAT_143d67c90`. `FUN_1408e6fa0(mgr, key, type, buf, size)` enqueues,
+  `FUN_1408e6b50(mgr, key, type, out, capacity)` dequeues (5th arg is a capacity, not flags), both
+  only when `net_module+0x18` is bound. Wire: `{u32 type < 0x4E; u32 len; payload}`. Broadcast
+  `FUN_1408e7210(mgr, type, buf, size)`. Receive `FUN_1408e60c0` → per-type lists of max 20
+  (`FUN_1408ea590`). Mode `mgr+0xDC == 5` = online (`FUN_1408e47e0`); types 1, 4, 5, 0x12..0x14
+  are dropped unless online. Always-poppable types: 7..0xD, 0x10, 0x11, 0x1E, 0x21, 0x23, 0x28,
+  0x36, 0x48..0x4C. Forcing the gates without a bound connection crashed the host (**Live**).
+- **Net module** `DAT_143d948e8` (`0x388` bytes): `+0x18` connection holder `{ptr, lock}`
+  (ref-counted assign `FUN_141be0af0`; object vtable slots `0x28` send, `0x30`, `0x38`, `0x48`),
+  `+0x184` state (0 offline, 1/2 host start/fail, 3 connected, 4/5 join/fail, 6 ?), `+0x189`
+  library initialised. Handler `FUN_1410745f0`. Native host `FUN_141072030`, join `FUN_141073050`.
+- **Library** "NexusRevolution" (`FUN_141bebf10`) is Steam-only in retail (non-Steam init is a
+  stub); Start/Join post async commands. **Live:** the Steam SessionManager exists in single-player,
+  state 0, holder null, `mgr+0xDC` 0. Setting `0xDC` to 4 by hand never ticked to 5.
+- Entity lookup `FUN_140a49f90(WCM, id)`: category `id >> 28`, table `WCM+0x518`.
 
 ## 4c. Real class names (RTTI), live baseline, and the spawn consumer (2026-10-01, later)
 
@@ -426,14 +259,7 @@ type-1 messages, slot 6 of the remote copy answers type 1 from a queue (other ty
 With loopback (1 s delay, +2 m in x) the created player followed the local player's path: 108 tapped /
 96 fed in ~3.5 s; remote receive calls by type `1:636 24:540`; remote transform tracked the local one.
 
-**Still invisible.** The remote's `ChrModel` (`PlayerIns+0x48`) has the correct world matrix, the
-model-update path (`FUN_140a01970`, draw state `PlayerIns+0x10C8 = 0`, map part loaded) runs the same
-as for the local player, `ChrAsmModel` parts are loaded; but its two draw entities
-(`ChrModel+0x10` `SprjModelDrawEntity`, `ChrModel+0x250` `SprjAsmModelDrawEntity`) were never
-inserted into the spatial render structure: `entity+0x1E0..0x1F0` hold
-`{cell, &sibling+0xE0, &self+0xE0}` on the local player and zero on the remote; `entity+0x20` is
-`0xAF`/`0xBF` on the local player and `0x01` on the remote. Ruled out live: `PlayerIns+0x1A11`
-bit 1 (it is the camera-follow flag set by `FUN_140734790`), `ChrCtrl+0x194`.
+Drawing was solved later (4g).
 
 ## 4g. Drawing the created player (2026-10-17): SOLVED
 
@@ -459,6 +285,58 @@ All **Live** unless marked, game 1.06; code in `mod/sekiro_1_06_player_factory.c
 - Do not force other bits of `entity+0x840`: they select double buffers; setting them crashed the game
   in `memmove` (`FUN_140f15650`).
 
+## 4h. Combat, vitals, names, enemies (2026-10-18/19)
+
+All **Live** unless marked; code in `mod/`.
+
+**PvP.** Team pairs: functor table `0x143B0CAA0` (34x34); avatar on team `6` is hostile to team `1`.
+Lock-on filter `FUN_14062bf30` needs `chr+0x1A15` bits 0 and 7. Hits need a collision listener
+(only the local player gets one): alloc `FUN_1419de730(size, align, *(0x143D9CE18))`, ctor
+`FUN_140bcfdb0`, store `ChrCtrl(chr+0x50)+0x30`, register `FUN_1409534c0(ctrl+0x28, listener, -1)`.
+
+**Vitals.** `SprjChrDataModule = *(chr+0x1FF8)+0x18`: HP/max `+0x130/+0x134`, posture/max
+`+0x148/+0x14C`. The engine recomputes the avatar's max HP every frame from its own stats
+(`FUN_140bd5ea0`, live 100) and its max posture is 0. The type-1 message carries the sender's HP
+and max HP as u16 at payload offsets `0x38/0x3A` (decoded by `FUN_1408dea40` into state
+`+0x88/+0x8A`, applied by `FUN_140bd64e0` / `FUN_140bd6550`, Static); HP 0 makes the receiver kill
+the avatar (`FUN_1409ee7e0`). Writing a lower HP after that apply is seen as damage every message
+(`FUN_140b658b0` → `FUN_140b69120`), which keeps the bar's white damage chunk forever.
+
+**Floating tag (name + HP bar).** Entries: `*(0x143D67408)+0x2354`, 8 x `0x2C` (`FUN_1408c4d10`):
+`+0` handle, `+4/+8` screen x/y, `+0x14` accumulated damage, `+0x18` HP before, `+0x20/+0x24`
+seconds since the last report. `FUN_1408c6720(handle, damage, hp_before)` (→ `FUN_1408baeb0`)
+reports damage and resets the timers; NPC tags show only for a few seconds after a report. The tag
+model is built by `FUN_140e34100` from the data module (HP, max HP, posture).
+
+**Names.** `FUN_1410ccdd0` builds the tag name: MenuText id from the character param, overridden by
+`chr+0x1FAC` when `chr+0x1FA9 != 0`; the avatar asks for 331101, which Sekiro lacks
+(`FDP_MenuText(331101)`). Lookup `FUN_140c7ce90` tries MsgRepository (`*(0x143D964C8)`, version
+table `+0x8`, version 0) categories 200, 0xE8, 0x110; 0xE8 and 0x110 are empty. In-memory FMG
+read by `FUN_142604030`: `+0x0C` group count, `+0x18` pointer to u64 string offsets (relative to
+the FMG), groups `{first index, first id, last id, pad}` from `+0x28`, UTF-16 strings. Loading a
+world rebuilds the category tables. `SteamFriends()` from the game's `steam_api64.dll` returns an
+interface whose methods are null in this setup (crash); the persona name is read from Steam's
+`config/loginusers.vdf`.
+
+**Appearance.** Equipment record (type 0x0C, 0xA0 bytes): serialize `FUN_1407c2c50`, apply
+`FUN_1407c4dd0`; the engine's receiver then sets bit `0x04` of the slab's per-slot flag byte
+(`*(slab+0x20)+slot`, `FUN_1407b8de0`). Model refresh after that: unverified.
+
+**Enemies.** Entity ids (`chr+0x8`) and net ids (u16 `chr+0x78`) are equal on both games for the
+same map enemy. ChrSets: `WCM+0x518 + i*8` (i < 0x23): `{i32 count, entries*}`, stride 0x38, entry+0
+= ChrIns. Each `EnemyIns` (ctor `FUN_140a11f60`) owns a `ComManipulator` (`+0x2000`, active at
+`+0x58`) and, when it has a net id, a standby `NetAIManipulator` (`+0x2008`, vtable `0x1429D3EB8`;
+update slot 9 `FUN_1407ea5c0`). Per-enemy net store `WCM+0x630` (bucket = id >> 11 at `+0x10`,
+index = id & 0x7FF; bucket `+0x20` 0x1C-byte position/facing records (flag 0x01), `+0x28` 0x158-byte
+action records (flag 0x04), `+0x40` 0x30-byte movement records (flag 0x40), `+0x38` u16 flags; lock
+at store `+0x69b0`). The host's AI publishes all three offline (`FUN_1407e54f0`); native send/receive
+is message 0x46 (`FUN_140a1b320` / `FUN_140a1af40`), gated on the online check `FUN_141072fe0`.
+Switching client enemies to their `NetAIManipulator` and feeding the store froze the client's world
+(every thread waiting; main thread in the frame step `FUN_141194e00`). Cause open.
+
+**Input.** `sekiro.exe` imports `ClipCursor`, `SetCursorPos`, `GetCursorPos`, `ShowCursor`; the
+camera recentres the cursor every frame.
+
 ## 5. Retail build removes parts of the netplay stack
 
 - `FUN_14089bb20` → `return 0`; `FUN_141bdf290` → `return 0`; `FUN_141bdf280` →
@@ -468,78 +346,21 @@ All **Live** unless marked, game 1.06; code in `mod/sekiro_1_06_player_factory.c
   developer test scaffolding (strings `"okas test1"`, `"okas test2"`,
   `L"hohoge"`). **Static**
 - **Inferred:** FromSoftware compiled out the real session setup but left the
-  host/join functions and the net module state machine in the binary.
+  host/join functions and the net module state machine in the binary. The mod therefore
+  relays engine messages over its own session instead of binding the native connection.
 
-## 6. What this means for the spawn problem
+## 6. Open questions
 
-**Inferred, not yet tested.** There is a concrete native route to try that no
-earlier attempt used: have the engine bind a connection object (call the native
-host routine, or write our own object into the `+0x18` holder via the engine's
-ref-counted assign), then let the engine's own enqueue/drain run for type
-`0x32`, instead of forcing gates and injecting events.
-
-Two sub-routes, in order of risk:
-
-1. **Native library connection.** Call `FUN_141072030`. It goes through the
-   Steam matching layer (section 3a), so it needs a real, initialised Steam client
-   and cannot use our direct-IP transport. Useful as an experiment to learn the
-   engine's expectations; not a candidate for the product.
-2. **Shim connection object.** Provide our own object implementing the vtable
-   slots the engine calls (`+0x18/0x28/0x30/0x38/0x48`, refcount at `+0x58`) so
-   the engine's enqueue/dequeue run over our GNS transport. Risk: layout and
-   semantics of those slots must be proven first.
-
-## 7. Open questions, in dependency order
-
-1. **Partly answered (Static)** — the library and its Steam SessionManager are real
-   code; `vtable[0x18]` is `get_session_object(id)` (section 3a). **Answered (Live, read-only):** the Steam SessionManager is constructed in single-player.
-2. **Open** — Who sets `+0x184 = 6`, and what does state `6` mean? What do dispatch-manager modes `1`-`3` mean?
-3. **Open** — Contract of `FUN_141bf4a30` (Start) and what it opens.
-4. **Open** — What populates the per-session entries (`mgr+0x50` list /
-   `entry+0x48` queues) on the receive side.
-5. **Open** — The reference mod's own spawn function (pattern anchor RVA
-   `0x8D8A77`): the notes tie it to an enqueue of type `0x0c`, not `0x32`.
+1. Why the `NetAIManipulator` switch freezes the client (C2).
+2. How a deathblow / posture break is triggered on a remote character (event message?).
+3. Whether applying an equipment record refreshes an existing avatar's model.
+4. Event-flag manager read/write for world sync.
 
 ## Reproducing
 
 ```powershell
-powershell -NoProfile -File tools/ghidra_export.ps1 -Mode Export `
-    -OutputName net-module-binding -Functions 141072030,141073050,141bdeff0 `
-    -DataAddresses 143d948e8
-powershell -NoProfile -File tools/ghidra_export.ps1 -Mode Range `
-    -OutputFile .cache\range.c -Start 141be0a00 -End 141be1800
+powershell -NoProfile -File tools/ghidra_export.ps1 -Mode Export -OutputName <dir> `
+    -Functions 1407ea5c0,140a1af40 -DataAddresses 1429d3eb8
 ```
 
-Exports used for this note live under the private
-`analysis/ghidra/23E174F0.../{net-module-writers,net-module-conn-writers,
-net-module-binding,net-module-bind-fns,net-module-entry-points,
-net-library-factory}/`.
-6. **Partly answered (Live, read-only)** — `tools/sekiro_netplay_probe.py` ran in
-   single-player: the Steam SessionManager is constructed; net module state is `0`
-   (offline) with no connection bound (`+0x18` null); `dispatch_manager+0xDC` is `0`
-   (not online); `library_config+0x170` (online flag) is `0`. **Open:** what sets the
-   online flag or state `6`, and whether the library needs more state for the stand-in
-   route. Any test that flips these is a game-memory write, which AGENTS.md blocks until
-   the lifecycle contract is verified.
-7. **Answered (Static, section 4d)** - The player set creates it through
-   `FUN_140a49460 -> FUN_140a07960 -> FUN_140a05a80`. **Open (Live):** what actually happens
-   when it is called with `key = NULL` (see experiment E1 in the plan).
-8. **Open** - What the reference mod's `(this, &descriptor, &flags, 1)` call does after the
-   jump into `FUN_1408e7210`; read the reference's own pattern/offset definition (scanner
-   export) before relying on it.
-9. **Open (Live)** - Why a created, ticked `PlayerIns` is not drawn. Next: compare the
-   `ChrModel` draw handle (`ChrModel+0x1F8`, flags byte at `+0x38`, registration into
-   `DAT_143d6d640+0x98` by `FUN_1408d0fc0`) and the missing task registrations between the local
-   and created player.
-10. **Answered (Static, dispatch mode)** - Mode `+0xDC` writers (Ghidra `mgr-mode-setters`):
-   `FUN_1408e4de0` and `FUN_1408e5230` set `1`/`5`; `FUN_1408e77b0` sets `4`; `FUN_1408e77c0`
-   sets `3`; `FUN_1408e7750` sets `5` and walks the list at `+0xB0`. `FUN_140a6d270` (reached only
-   through vtable slots at `143fdbe68` / `143b06918`) moves `4 -> 5` by calling `FUN_1408e7750` when
-   `FUN_1408e4b10` (`mode == 4`) is true, then sets a flag on `DAT_143d7a1e0+0x88`. The 25 s live
-   sample stayed at `0`, so the `0 -> 4` step never ran in single-player. **Live (one write, reverted):** with the game in single-player (PID 37832), dispatch mode was
-   set `0 -> 4` at `manager+0xDC`, read back as `4`, and held for 15 s with no tick to `5`. The game
-   stayed up. The mode was then restored to `0` and the probe read `0` again. This does not show
-   what the online flag does; the tick needs whatever else the online path sets up.
-   **Open:** what `FUN_14067cea0` (the caller of
-   `FUN_1408e77b0`, which sets `4`) gates on, and what drives the vtable tick. `FUN_1408e77c0` is
-   called from `FUN_14089dff0` and `FUN_1408dd030`.
+Exports live under the private `analysis/ghidra/23E174F0.../<dir>/`.

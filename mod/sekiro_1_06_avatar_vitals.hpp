@@ -20,8 +20,19 @@ namespace sekiro106::avatar_vitals {
 inline constexpr std::uint32_t kMessageType = 0x80;
 
 // Game thread, every frame: send the local player's vitals when they change (at least once a
-// second) and apply the peer's latest vitals to the avatar.
+// second) and apply the peer's latest posture to the avatar.
 void tick() noexcept;
+
+// Worker thread, for each type-1 state message before it reaches the avatar: the message carries
+// the peer's HP and max HP, which the engine applies to the avatar, but the engine also recomputes
+// the avatar's max HP from its own stats every frame (live: 100). The HP is rescaled to that max,
+// so the bar shows the peer's real ratio. (Writing the scaled HP afterwards made the engine see a
+// drop on every message and report it as damage, so the bar's white damage chunk never faded.)
+void scale_state_hp(std::uint8_t* payload, std::size_t size) noexcept;
+
+// Diagnostics: last stage reached by scale_state_hp (5 = applied) and how often it applied.
+int scale_stage() noexcept;
+unsigned scaled_count() noexcept;
 
 // Any thread: a vitals message arrived from the peer.
 void receive(const std::uint8_t* data, std::size_t size) noexcept;

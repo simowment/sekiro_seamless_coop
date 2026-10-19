@@ -260,7 +260,9 @@ Payload size is exactly `2 + L`. A zero length, a length above 1024, a declared
 length that exceeds the remaining payload, and trailing bytes are rejected. The
 total datagram stays within the 1200-byte limit (40-byte header plus at most
 1026 payload bytes). The bytes are an engine-native per-frame state blob
-relayed between peers; the codec does not parse them. The session accepts this
+relayed between peers; the codec does not parse them. The runtime frames each blob as
+`[u8 type][message]`: engine message types below `0x4E` are relayed to the engine, types `0x80`
+and up are mod messages (table in `docs/PLAN.md`). The session accepts this
 type only when capability bit 3 was negotiated. Like `PlayerState`, it uses the
 unreliable realtime sequence counter, so a stale or reordered blob is dropped.
 The receiver keeps up to 64 accepted blobs in arrival order and discards the

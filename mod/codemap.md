@@ -1,119 +1,42 @@
 # mod/
 
-## Responsibility
+Injected code running inside `sekiro.exe` 1.6.0.0. Engine facts behind every offset:
+`analysis/notes/SEKIRO_1_06_NETPLAY_FACTS.md`.
 
-Injected DLLs that run inside Sekiro. This directory owns proxy loading,
-runtime composition, exact-build compatibility checks, and guarded read-only
-game-memory observation. No game hook or game-memory write is currently active.
+## Threads
 
-## File Inventory
+| Thread | Entry | Allowed |
+| --- | --- | --- |
+| Game | `PeekMessageW` IAT hook (`sekiro_1_06_lifecycle_hook`) → `mod_messages::tick`, `player_factory::poll_trigger_files`, `GameThreadMailbox` | engine calls, memory writes |
+| Worker (~60 Hz) | `mod_runtime.cpp` | session tick, native-state pump, `ReadProcessMemory` reads only |
+| Render | DXGI `Present` vtable hook (`game_overlay`) | ImGui drawing |
+
+## Files
 
 | File | Role |
-|------|------|
-| `runtime_abi.hpp` | Frozen C-linkage ABI between proxy and runtime DLLs. |
-| `dinput8_proxy.cpp` | Forwards `DirectInput8Create` and lazily loads the sibling runtime. |
-| `mod_runtime.cpp` | Composes the session, read-only reader, worker thread, and status ABI. Arms `crash_telemetry` for active roles only. Over the 1000-line ceiling (pre-existing). |
-| `crash_telemetry.hpp/.cpp` | Unhandled-exception filter: on a fatal fault writes `sekiro_coop_crash.log` (exception, registers, module+RVA stack, recent first-chance faults) and `sekiro_coop_crash.dmp` beside the runtime DLL, then chains to the previous filter. No allocation on the crash path, no game-memory writes. |
-| `sekiro_1_06_local_player_reader.hpp` | Exact-build local-player reader contract. |
-| `sekiro_1_06_local_player_reader.cpp` | Validated signature scan, pointer traversal, and transform extraction. |
+| --- | --- |
+| `dinput8_proxy.cpp`, `runtime_abi.hpp` | proxy DLL and frozen C ABI (version 3) |
+| `mod_runtime.cpp` | session start, worker, native-state pump (blob = `[u8 type][payload]`), host-port fallback to client |
+| `supported_build_check.*` | executable SHA-256 allowlist |
+| `crash_telemetry.*` | crash log + minidump beside the DLL |
+| `game_thread_mailbox.*` | queue of work for the game thread |
+| `iat_patch.*` | import-table patching of `sekiro.exe` |
+| `game_overlay.*` | ImGui DX11 (Present/ResizeBuffers vtable), WndProc, Insert toggle, cursor hooks (`ClipCursor`/`SetCursorPos`/`GetCursorPos`) |
+| `sekiro_1_06_ui_overlay.*` | HUD + menu: mode, enemy sync toggles, name, lobbies, diagnostics |
+| `game_mode.*` | runtime co-op/PvP mode (ini default) |
+| `mod_messages.*` | dispatch of mod messages ≥ 0x80; host settings (0x81) |
+| `sekiro_1_06_lifecycle_hook.*` | game-thread tick, F5 debug scan (legacy) |
+| `sekiro_1_06_local_player_reader.*` | guarded read-only local transform reader |
+| `sekiro_1_06_peer_position.*` | latest peer transform for UI |
+| `sekiro_1_06_player_factory*.{hpp,cpp}` | avatar create/place/draw/team/collision; appearance (0x82); trigger-file experiments and diagnostics dump |
+| `sekiro_1_06_state_relay.*` | private vtable copies of player sessions; taps/feeds engine messages 1, 0x18, hit 0x14 |
+| `sekiro_1_06_avatar_vitals.*` | vitals (0x80), HP rescale inside type-1 messages, avatar tag kept visible |
+| `sekiro_1_06_peer_name.*` | names (0x86), MenuText 331101 via a one-entry FMG |
+| `sekiro_1_06_enemy_sync.*` | enemy HP/posture (0x83/0x84), AI records (0x85, experimental) |
+| `sekiro_1_06_character_spawner.*`, `sekiro_1_06_dispatch_canary.*`, `sekiro_1_06_remote_player_writer.*` | dead experiments, still built (delete; see PLAN tech debt) |
 
-> **Stale (2026-10-01):** this inventory predates `game_thread_mailbox`,
-> `sekiro_1_06_lifecycle_hook`, `*_dispatch_canary`, `*_character_spawner`,
-> `*_net_player_hook`, `*_peer_position`, `*_remote_player_writer` and
-> `*_ui_overlay`, and the statement above that no game hook is active is no longer
-> accurate. A full refresh is pending.
+## Rules
 
-The former `sekiro_1_06_forwarding_hook.*` implementation was deleted after its
-first in-world canary crashed. Its MinHook dependency was removed as well.
-
-## Runtime ABI
-
-`runtime_abi.hpp` exposes six `sekiro_coop_runtime_*` functions and two
-fixed-size structs:
-
-| Struct | Size | Purpose |
-|--------|------|---------|
-| `SekiroCoopRuntimeConfig` | 312 B | Role, ports, host, display name. |
-| `SekiroCoopRuntimeStatus` | 64 B | Session and packet status. Legacy hook fields remain zero. |
-
-`kSekiroCoopRuntimeAbiVersion` remains 3. Changing names, signatures, struct
-sizes, or existing field semantics requires an ABI version bump.
-
-## Proxy Flow
-
-`dinput8_proxy.cpp` keeps `DllMain` passive: it stores the module handle and
-disables thread notifications. The first `DirectInput8Create` call:
-
-1. Resolves and forwards to `%SystemRoot%\System32\dinput8.dll` through
-   `InitOnceExecuteOnce`.
-2. Locates sibling `sekiro_coop_prototype.dll` and `sekiro_coop.ini`.
-3. Verifies runtime ABI version.
-4. Parses bounded ASCII configuration with strict decimal ports.
-5. Calls `sekiro_coop_runtime_initialize` without impairing DirectInput when
-   runtime setup fails.
-
-## Runtime Flow
-
-For active host/client roles, `mod_runtime.cpp`:
-
-1. Validates the frozen config structure.
-2. Hashes the host executable and validates the supported-build manifest.
-3. Creates `Sekiro106LocalPlayerReader` for production builds.
-4. Starts `coop::CoopSession` with the UDP transport.
-5. Starts one worker thread at approximately 60 Hz.
-
-The worker serializes access with `g_mutex`, reads an optional local
-`PlayerState`, calls `session->tick`, publishes cached status, and sleeps for the
-remainder of the 16 ms interval. It performs no game-memory writes or engine
-calls.
-
-`sekiro_coop_runtime_shutdown` stops and joins the worker, resets the session
-and reader, clears status, and marks the runtime uninitialized. The production
-proxy does not hot-unload the runtime.
-
-## Sekiro106LocalPlayerReader
-
-`create` parses the loaded PE image, bounds the `.text` section, scans the
-`WorldChrMan` pattern exactly once, and requires the resolved global RVA to be
-`0x3D7A1E0` for the supported executable hash.
-
-`read` follows the guarded chain
-`world_root → [0x88] → [0x1FF8] → [0x68]`, copies the contiguous transform at
-`physics + 0x74`, re-reads the physics pointer to reject races, validates finite
-bounds, and derives velocity from consecutive observations. Any failed check
-returns no sample and resets history.
-
-Canonical provenance:
-[`analysis/notes/SEKIRO_1_06_RUNTIME_FACTS.md`](../analysis/notes/SEKIRO_1_06_RUNTIME_FACTS.md).
-
-## Threading
-
-| Thread | Code path | Synchronization | Restrictions |
-|--------|-----------|-----------------|--------------|
-| Game/bootstrap | `DirectInput8Create` → runtime initialize | `INIT_ONCE`, `g_lifecycle_mutex` | No work in `DllMain` beyond passive state. |
-| Worker | reader → `session->tick` → cached status | `g_mutex` | Read-only game observation; no engine calls. |
-| Any ABI caller | `query_status` | `g_mutex` | Reads cached state only. |
-
-## Dependency Boundary
-
-```text
-dinput8.dll
-  └── runtime_abi.hpp + Win32 API
-
-sekiro_coop_prototype.dll
-  ├── mod_runtime.cpp
-  ├── sekiro_1_06_local_player_reader.cpp
-  └── coop_core
-```
-
-Core never depends on `mod/`. The proxy includes no project header except
-`runtime_abi.hpp`. MinHook is not a runtime or manifest dependency.
-
-## Safety Gate
-
-The removed forwarding candidate at callsite RVA `0xA7A275` and target RVA
-`0xA7A9F0` remains offline evidence only. No future hook may be implemented
-until a concrete operation requires it and the complete function boundary,
-arguments, return value, thread context, patch compatibility, and teardown are
-independently verified. Native `c0000` lifecycle and all game-memory writes
-remain unverified and prohibited.
+- No code patching: vtable copies, import-table hooks, data writes only.
+- Engine calls and writes only on the game thread; worker reads go through `ReadProcessMemory`.
+- Core (`src/`) never depends on `mod/`; the proxy includes only `runtime_abi.hpp`.

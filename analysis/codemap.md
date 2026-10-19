@@ -80,17 +80,16 @@ runtime.
 
 ## Current committed notes
 
-The bird's-eye summaries of each note live under
-[`docs/wiki/`](../../docs/wiki/index.md). The notes themselves are the
-canonical source of values.
+The notes are the canonical source of values. Start with `SEKIRO_1_06_NETPLAY_FACTS.md`.
 
 | Note | Source binary | Summary |
 |---|---|---|
-| `SEKIRO_1_06_RUNTIME_FACTS.md` | `sekiro.exe` 1.6.0.0 | Fingerprinted local-player worker, removed forwarding candidate, prohibited-assumption policy |
-| `SEKIRO_1_06_SPAWN_FUNCTION.md` | `sekiro.exe` 1.6.0.0 | Spawn chain `FUN_140a4c910` → `FUN_140a2ee70`, Path A/B canary results, open questions |
-| `SEKIRO_ONLINE_V205_STATIC_REPORT.md` | Sekiro Online v2.05 `dinput8.dll` | Static-clean-room PE inventory, component evidence, clean-room handoff |
+| `SEKIRO_1_06_NETPLAY_FACTS.md` | `sekiro.exe` 1.6.0.0 | Everything the mod relies on: player factory, drawing, relayed messages, PvP, vitals, tags, names, enemies |
+| `SEKIRO_1_06_NET_MODULE_GATE.md` | `sekiro.exe` 1.6.0.0 | Older net-module gate notes; superseded where FACTS differs |
+| `SEKIRO_1_06_RUNTIME_FACTS.md` | `sekiro.exe` 1.6.0.0 | Fingerprinted local-player reader, prohibited-assumption policy |
+| `SEKIRO_ONLINE_V205_STATIC_REPORT.md` | Sekiro Online v2.05 `dinput8.dll` | Static-clean-room PE inventory, component evidence |
 | `SEKIRO_ONLINE_V205_GHIDRA_MAP.md` | Sekiro Online v2.05 `dinput8.dll` | Labelled RVA inventory (function-level) |
-| `SEKIRO_ONLINE_V205_SESSION_INIT.md` | Sekiro Online v2.05 `dinput8.dll` | Boot + slot-allocation deep dive; references the Ghidra map labels and races the open layer-3 gap |
+| `SEKIRO_ONLINE_V205_SESSION_INIT.md` | Sekiro Online v2.05 `dinput8.dll` | Boot + slot-allocation deep dive |
 
 `SEKIRO_ONLINE_V205_SESSION_INIT.md` is the deliverable for the
 "deep Ghidra research on the Sekiro Online DLL" task; it walks the

@@ -2,6 +2,7 @@
 
 #include "game_mode.hpp"
 #include "module_directory.hpp"
+#include "sekiro_1_06_avatar_vitals.hpp"
 #include "sekiro_1_06_enemy_sync.hpp"
 #include "sekiro_1_06_player_factory_internal.hpp"
 #include "sekiro_1_06_state_relay.hpp"
@@ -174,6 +175,8 @@ void run_diagnostics(Report& report) noexcept {
     Context context;
     report.text("mode", game_mode() == GameMode::pvp ? "pvp" : "coop");
     report.flag("enemy_sync", enemy_sync::enabled());
+    report.number("hp_scale_stage", avatar_vitals::scale_stage());
+    report.number("hp_scaled_count", avatar_vitals::scaled_count());
     if (!detail::check_world(report, context)) return;
     report_relay_stats(report);
     report_character(report, "local", context.local_player);
