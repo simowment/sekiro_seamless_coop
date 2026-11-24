@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sekiro Animation Preview</title>
+  <link rel="stylesheet" href="/preview.css">
+  <script type="importmap">{"imports":{"three":"/three/build/three.module.js","three/addons/":"/three/examples/jsm/"}}</script>
+  <script type="module" src="/preview.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="brand-mark" aria-hidden="true">◈</div>
+    <div><p class="eyebrow">OFFLINE ANIMATION VIEWER</p><h1>Sekiro Animation Preview</h1></div>
+    <span class="pill">LOCAL LIBRARY</span>
+  </header>
+  <main>
+    <aside>
+      <label for="search">Find a clip</label>
+      <input id="search" type="search" placeholder="Name or ID, e.g. Ichimonji">
+      <label for="character">Character</label>
+      <select id="character"><option value="">All characters</option></select>
+      <div id="results" aria-live="polite"></div>
+      <div id="library" aria-label="Matching animations"></div>
+    </aside>
+    <section class="viewer">
+      <div class="viewer-head">
+        <div><p id="identifier" class="eyebrow">ANIMATION PREVIEW</p><h2 id="clip-title">Choose a clip</h2></div>
+        <label for="mode">View<select id="mode"><option value="skeleton">Native skeleton</option><option value="banana" disabled>Banana Agent</option></select></label>
+      </div>
+      <div id="viewport" aria-label="Interactive 3D animation"></div>
+      <div class="caption"><span id="status" role="status">Loading library…</span><span>Drag to orbit · Scroll to zoom</span></div>
+      <div class="transport">
+        <button id="play" type="button" disabled>Play</button>
+        <input id="timeline" type="range" min="0" max="1" value="0" step="any" aria-label="Timeline" disabled>
+        <output id="clock">0.00 / 0.00 s</output>
+        <select id="speed" aria-label="Playback speed"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option></select>
+        <label class="check"><input id="loop" type="checkbox" checked> Loop</label>
+        <button id="reset" type="button" disabled>Reset view</button>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

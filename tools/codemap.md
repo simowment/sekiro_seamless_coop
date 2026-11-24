@@ -13,9 +13,18 @@ validation. Not built into the runtime. Never linked into the mod DLLs.
 |------|-------|--------|---------------|
 | `inventory_inputs.py` | PE files on disk | JSON manifest (SHA-256, PE metadata: sections, imports, exports, machine) | No |
 | `packet_inspect.cpp` | Binary `.bin` file or `--hex` string | Decoded protocol packet fields to stdout | No |
+| `sekiro_extract_animations.ps1` | Sekiro `Data*.bhd/.bdt` archives or loose ANIBND files | Offline original bundles, HKX clips/skeletons, TAE timelines, JSON manifest | No |
+| [`animation_preview/`](animation_preview/README.md) | Extracted animation library and optional local Banana Agent rig | Loopback 3D player, native skeleton playback, optional textured retarget | No |
 
 - `inventory_inputs.py` is a standalone script — no imports from project code.
 - `packet_inspect.cpp` is compiled against `coop_core` (links `protocol.hpp`). Not shipped.
+- Animation extractor quick start from the repo root: `pwsh -File tools/sekiro_extract_animations.ps1`.
+  Defaults to Wolf (`c0000`) and `.cache/animations/c0000/`. Use `-Character all -List` to
+  browse known character bundles or `-Character all` to extract them. Use `-GameDir` for another
+  install, `-Bundle` for a loose ANIBND and `-Output` to select a new output folder. The tool uses
+  the DS Anim Studio release's `SoulsFormats.dll` (`-SoulsFormats` overrides its cache path),
+  the game's existing Oodle DLL, and SHA-256-pinned metadata from UXM. It never patches the
+  game or exports to interchangeable formats such as FBX.
 
 ---
 

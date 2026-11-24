@@ -29,6 +29,11 @@ ctest --preset msvc-x64-debug
 Install and settings: [`docs/INSTALL.md`](docs/INSTALL.md). Wire protocol:
 [`docs/PROTOCOL.md`](docs/PROTOCOL.md). Goals and rules: [`docs/MASTER_PLAN.md`](docs/MASTER_PLAN.md).
 
+## Animation preview tool
+
+The [offline animation viewer](tools/animation_preview/README.md) browses extracted Sekiro clips
+with a 3D viewport, playback and scrubbing. It runs independently of the mod.
+
 ## Repository map
 
 | Path | Content |

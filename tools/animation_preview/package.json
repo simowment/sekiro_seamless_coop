@@ -1,0 +1,8 @@
+{
+  "name": "sekiro-animation-preview",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "playwright test" },
+  "dependencies": { "three": "0.180.0" },
+  "devDependencies": { "@playwright/test": "1.61.1" }
+}
