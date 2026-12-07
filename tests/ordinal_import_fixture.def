@@ -1,0 +1,3 @@
+LIBRARY ordinal_import_fixture
+EXPORTS
+    coop_probe @2 NONAME

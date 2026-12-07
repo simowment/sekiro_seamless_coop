@@ -3,10 +3,13 @@
 Work-in-progress two-player co-op / PvP mod for Sekiro: Shadows Die Twice 1.6.0.0 (Steam,
 Windows x64), in the spirit of Elden Ring Seamless Co-op.
 
-**Works today (verified live):** the other player appears as a real in-game character with exact
-position, animations, name and HP bar; PvP lock-on and hits; in-game ImGui menu (Insert) with
-runtime co-op/PvP switch and diagnostics. **In progress:** enemy sync, appearance, deathblows,
-join flow. Status and todo: [`docs/PLAN.md`](docs/PLAN.md).
+**Works today:** two-player **Co-op mode** (default: friendly fire off, shared host-authoritative
+enemies with idempotent damage reconciliation and smooth pose sync, live Partner HUD with
+HP/posture/distance/compass, safe **Warp to Partner** regrouping, quick callout pings, INI
+settings persistence) plus runtime **PvP mode** switch, real in-game partner avatar with exact
+position/animations/name/HP bar, and ImGui overlay (`Insert` menu, `F9` HUD). **In progress:**
+live verification of the updated enemy sync & partner warp, boss/world state sync, and Steam
+password lobbies. Status and todo: [`docs/PLAN.md`](docs/PLAN.md).
 
 ## How it works
 

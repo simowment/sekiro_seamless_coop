@@ -34,6 +34,24 @@ void scale_state_hp(std::uint8_t* payload, std::size_t size) noexcept;
 int scale_stage() noexcept;
 unsigned scaled_count() noexcept;
 
+struct VitalsSnapshot {
+    std::int32_t hp = 0;
+    std::int32_t max_hp = 0;
+    std::int32_t posture = 0;
+    std::int32_t max_posture = 0;
+    bool valid = false;
+
+    [[nodiscard]] bool is_alive() const noexcept { return valid && max_hp > 0 && hp > 0; }
+    [[nodiscard]] bool is_downed() const noexcept { return valid && max_hp > 0 && hp <= 0; }
+};
+
+// Any thread: latest local and peer vitals for HUD / Co-op partner state.
+[[nodiscard]] VitalsSnapshot local_vitals() noexcept;
+[[nodiscard]] VitalsSnapshot peer_vitals() noexcept;
+
+// Any thread: clear cached peer vitals on disconnect so stale HUD state is not displayed.
+void reset_remote() noexcept;
+
 // Any thread: a vitals message arrived from the peer.
 void receive(const std::uint8_t* data, std::size_t size) noexcept;
 

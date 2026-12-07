@@ -1,6 +1,8 @@
 #include "mod_messages.hpp"
+#include "coop_partner.hpp"
+#include "coop_rules.hpp"
+#include "pvp_hits.hpp"
 
-#include "game_mode.hpp"
 #include "sekiro_1_06_avatar_vitals.hpp"
 #include "sekiro_1_06_enemy_sync.hpp"
 #include "sekiro_1_06_peer_name.hpp"
@@ -13,6 +15,7 @@
 #endif
 #include <windows.h>
 
+#include <array>
 #include <atomic>
 #include <cstring>
 
@@ -38,6 +41,10 @@ void send(std::uint8_t type, const void* payload, std::size_t size) noexcept {
 void set_is_host(bool is_host) noexcept { g_is_host.store(is_host); }
 
 bool dispatch(std::uint8_t type, const std::uint8_t* data, std::size_t size) noexcept {
+    if (type == sekiro106::state_relay::kHitMessageType) {
+        pvp_hits::receive(data, size);
+        return true;
+    }
     if (type == sekiro106::avatar_vitals::kMessageType) {
         sekiro106::avatar_vitals::receive(data, size);
         return true;
@@ -48,7 +55,8 @@ bool dispatch(std::uint8_t type, const std::uint8_t* data, std::size_t size) noe
     }
     if (type == sekiro106::enemy_sync::kStatesMessageType ||
         type == sekiro106::enemy_sync::kDamageMessageType ||
-        type == sekiro106::enemy_sync::kRecordsMessageType) {
+        type == sekiro106::enemy_sync::kRecordsMessageType ||
+        type == sekiro106::enemy_sync::kPositionsMessageType) {
         sekiro106::enemy_sync::receive(type, data, size);
         return true;
     }
@@ -56,12 +64,17 @@ bool dispatch(std::uint8_t type, const std::uint8_t* data, std::size_t size) noe
         sekiro106::peer_name::receive(data, size);
         return true;
     }
+    if (type == sekiro106::coop_partner::kPingMessageType) {
+        sekiro106::coop_partner::receive_ping(data, size);
+        return true;
+    }
     if (type == kSettingsType) {
-        // The host decides; a host ignores the client's view. Payload: mode, enemy sync, enemy AI.
-        if (size == 3 && !g_is_host.load()) {
-            set_game_mode(data[0] == 1 ? GameMode::pvp : GameMode::coop);
-            sekiro106::enemy_sync::set_enabled(data[1] != 0);
-            sekiro106::enemy_sync::set_ai_enabled(data[2] != 0);
+        // The host decides; a host ignores the client's view.
+        if (!g_is_host.load()) {
+            coop_rules::CoopSettings parsed{};
+            if (coop_rules::decode_wire_settings(data, size, parsed)) {
+                coop_rules::set_current(parsed);
+            }
         }
         return true;
     }
@@ -69,17 +82,17 @@ bool dispatch(std::uint8_t type, const std::uint8_t* data, std::size_t size) noe
 }
 
 void tick() noexcept {
+    pvp_hits::tick();
     sekiro106::avatar_vitals::tick();
     sekiro106::enemy_sync::tick(g_is_host.load());
     sekiro106::peer_name::tick();
+    sekiro106::coop_partner::tick();
     const unsigned long long now = GetTickCount64();
     if (g_is_host.load() && now >= g_next_settings_ms) {
         g_next_settings_ms = now + kSettingsIntervalMs;
-        const std::uint8_t settings[3] = {
-            static_cast<std::uint8_t>(game_mode() == GameMode::pvp ? 1 : 0),
-            static_cast<std::uint8_t>(sekiro106::enemy_sync::enabled() ? 1 : 0),
-            static_cast<std::uint8_t>(sekiro106::enemy_sync::ai_enabled() ? 1 : 0)};
-        send(kSettingsType, settings, sizeof(settings));
+        std::array<std::uint8_t, coop_rules::kWireSettingsSize> wire{};
+        coop_rules::encode_wire_settings(coop_rules::current(), wire);
+        send(kSettingsType, wire.data(), wire.size());
     }
 }
 

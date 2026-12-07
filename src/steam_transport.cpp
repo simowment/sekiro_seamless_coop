@@ -62,8 +62,10 @@ public:
         }
 
         EP2PSend send_type = k_EP2PSendUnreliable;
+        int channel = 1;
         if (delivery == DeliveryClass::reliable_ordered) {
             send_type = k_EP2PSendReliable;
+            channel = 0;
         }
 
         if (!Dyn_SteamNetworking) {
@@ -76,7 +78,7 @@ public:
             bytes.data(),
             static_cast<std::uint32_t>(bytes.size()),
             send_type,
-            0 // channel 0
+            channel
         );
 
         if (!success) {
@@ -99,39 +101,44 @@ public:
             return std::nullopt;
         }
 
-        std::uint32_t msg_size = 0;
-        if (!Dyn_SteamNetworking()->IsP2PPacketAvailable(&msg_size, 0)) {
+        // Channel 0 carries reliable-ordered control packets; channel 1 carries unreliable gameplay traffic.
+        for (int channel : {0, 1}) {
+            std::uint32_t msg_size = 0;
+            if (!Dyn_SteamNetworking()->IsP2PPacketAvailable(&msg_size, channel)) {
+                continue;
+            }
+
+            std::vector<std::byte> buf(msg_size);
+            std::uint32_t bytes_read = 0;
+            CSteamID remote_id;
+
+            bool success = Dyn_SteamNetworking()->ReadP2PPacket(
+                buf.data(),
+                msg_size,
+                &bytes_read,
+                &remote_id,
+                channel
+            );
+
+            if (!success || bytes_read == 0) {
+                continue;
+            }
+
+            buf.resize(bytes_read);
+
+            Datagram dgram;
+            dgram.sender.address = std::to_string(remote_id.ConvertToUint64());
+            dgram.sender.port = 0;
+            dgram.delivery = (channel == 0) ? DeliveryClass::reliable_ordered
+                                            : DeliveryClass::unreliable;
+            dgram.bytes = std::move(buf);
+
             error.clear();
-            return std::nullopt;
+            return dgram;
         }
-
-        std::vector<std::byte> buf(msg_size);
-        std::uint32_t bytes_read = 0;
-        CSteamID remote_id;
-
-        bool success = Dyn_SteamNetworking()->ReadP2PPacket(
-            buf.data(),
-            msg_size,
-            &bytes_read,
-            &remote_id,
-            0
-        );
-
-        if (!success || bytes_read == 0) {
-            error.clear();
-            return std::nullopt;
-        }
-
-        buf.resize(bytes_read);
-
-        Datagram dgram;
-        dgram.sender.address = std::to_string(remote_id.ConvertToUint64());
-        dgram.sender.port = 0;
-        dgram.delivery = DeliveryClass::reliable_ordered;
-        dgram.bytes = std::move(buf);
 
         error.clear();
-        return dgram;
+        return std::nullopt;
     }
 
     bool canonicalize(const Endpoint& endpoint, Endpoint& canonical,

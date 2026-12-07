@@ -51,7 +51,27 @@ target_include_directories(coop_core PUBLIC include)
 target_link_libraries(coop_core PUBLIC Threads::Threads)
 coop_enable_warnings(coop_core)
 set_target_properties(coop_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+add_executable(state_hp_tests tests/state_hp_tests.cpp)
+coop_enable_warnings(state_hp_tests)
+add_test(NAME state_hp_tests COMMAND state_hp_tests)
 if(WIN32)
+    add_executable(pvp_hits_tests tests/pvp_hits_tests.cpp mod/pvp_hits.cpp
+                   mod/sekiro_1_06_state_relay.cpp mod/game_mode.cpp mod/coop_rules.cpp)
+    target_compile_features(pvp_hits_tests PRIVATE cxx_std_20)
+    coop_enable_warnings(pvp_hits_tests)
+    add_test(NAME pvp_hits_tests COMMAND pvp_hits_tests)
+    add_executable(coop_rules_tests tests/coop_rules_tests.cpp mod/coop_rules.cpp mod/game_mode.cpp)
+    target_compile_features(coop_rules_tests PRIVATE cxx_std_20)
+    coop_enable_warnings(coop_rules_tests)
+    add_test(NAME coop_rules_tests COMMAND coop_rules_tests)
+    add_executable(coop_partner_tests tests/coop_partner_tests.cpp mod/coop_partner.cpp
+                   mod/coop_rules.cpp mod/game_mode.cpp mod/sekiro_1_06_avatar_vitals.cpp
+                   mod/sekiro_1_06_peer_name.cpp mod/sekiro_1_06_peer_position.cpp
+                   mod/sekiro_1_06_state_relay.cpp)
+    target_include_directories(coop_partner_tests PRIVATE include mod)
+    target_compile_features(coop_partner_tests PRIVATE cxx_std_20)
+    coop_enable_warnings(coop_partner_tests)
+    add_test(NAME coop_partner_tests COMMAND coop_partner_tests)
     target_link_libraries(coop_core PUBLIC ws2_32 bcrypt)
 endif()
 
@@ -147,22 +167,24 @@ add_library(sekiro_coop SHARED
     mod/game_thread_mailbox.cpp
     mod/mod_runtime.cpp
     mod/crash_telemetry.cpp
-    mod/sekiro_1_06_character_spawner.cpp
-    mod/sekiro_1_06_dispatch_canary.cpp
     mod/sekiro_1_06_lifecycle_hook.cpp
     mod/sekiro_1_06_local_player_reader.cpp
     mod/sekiro_1_06_peer_position.cpp
     mod/sekiro_1_06_player_factory.cpp
     mod/sekiro_1_06_player_factory_triggers.cpp
-    mod/sekiro_1_06_remote_player_writer.cpp
     mod/sekiro_1_06_state_relay.cpp
     mod/supported_build_check.cpp
+    mod/coop_partner.cpp
+    mod/coop_rules.cpp
     mod/game_mode.cpp
     mod/game_overlay.cpp
     mod/iat_patch.cpp
+    mod/duel_bot.cpp
+    mod/pvp_hits.cpp
     mod/mod_messages.cpp
     mod/sekiro_1_06_avatar_vitals.cpp
     mod/sekiro_1_06_enemy_sync.cpp
+    mod/sekiro_1_06_enemy_handover.cpp
     mod/sekiro_1_06_peer_name.cpp
     mod/sekiro_1_06_ui_overlay.cpp
 )
@@ -191,22 +213,24 @@ add_library(sekiro_coop_test_runtime SHARED
     mod/game_thread_mailbox.cpp
     mod/mod_runtime.cpp
     mod/crash_telemetry.cpp
-    mod/sekiro_1_06_character_spawner.cpp
-    mod/sekiro_1_06_dispatch_canary.cpp
     mod/sekiro_1_06_lifecycle_hook.cpp
     mod/sekiro_1_06_local_player_reader.cpp
     mod/sekiro_1_06_peer_position.cpp
     mod/sekiro_1_06_player_factory.cpp
     mod/sekiro_1_06_player_factory_triggers.cpp
-    mod/sekiro_1_06_remote_player_writer.cpp
     mod/sekiro_1_06_state_relay.cpp
     mod/supported_build_check.cpp
+    mod/coop_partner.cpp
+    mod/coop_rules.cpp
     mod/game_mode.cpp
     mod/game_overlay.cpp
     mod/iat_patch.cpp
+    mod/duel_bot.cpp
+    mod/pvp_hits.cpp
     mod/mod_messages.cpp
     mod/sekiro_1_06_avatar_vitals.cpp
     mod/sekiro_1_06_enemy_sync.cpp
+    mod/sekiro_1_06_enemy_handover.cpp
     mod/sekiro_1_06_peer_name.cpp
     mod/sekiro_1_06_ui_overlay.cpp
 )
@@ -284,6 +308,24 @@ if(WIN32)
 endif()
 
 add_executable(protocol_tests tests/protocol_tests.cpp)
+if(WIN32)
+    add_library(ordinal_import_fixture SHARED tests/ordinal_import_fixture.cpp tests/ordinal_import_fixture.def)
+    set_target_properties(ordinal_import_fixture PROPERTIES PREFIX "")
+    add_executable(iat_ordinal_tests tests/iat_ordinal_tests.cpp mod/iat_patch.cpp)
+    target_link_libraries(iat_ordinal_tests PRIVATE ordinal_import_fixture)
+    target_compile_features(iat_ordinal_tests PRIVATE cxx_std_20)
+    coop_enable_warnings(iat_ordinal_tests)
+    add_test(NAME iat_ordinal_tests COMMAND iat_ordinal_tests)
+    add_executable(duel_bot_policy_tests tests/duel_bot_policy_tests.cpp)
+    target_compile_features(duel_bot_policy_tests PRIVATE cxx_std_20)
+    coop_enable_warnings(duel_bot_policy_tests)
+    add_test(NAME duel_bot_policy_tests COMMAND duel_bot_policy_tests)
+    add_executable(enemy_sync_tests tests/enemy_sync_tests.cpp mod/sekiro_1_06_state_relay.cpp
+                   mod/sekiro_1_06_enemy_handover.cpp mod/coop_rules.cpp mod/game_mode.cpp)
+    target_compile_features(enemy_sync_tests PRIVATE cxx_std_20)
+    coop_enable_warnings(enemy_sync_tests)
+    add_test(NAME enemy_sync_tests COMMAND enemy_sync_tests)
+endif()
 target_link_libraries(protocol_tests PRIVATE coop_core)
 coop_enable_warnings(protocol_tests)
 add_test(NAME protocol_tests COMMAND protocol_tests)
@@ -340,12 +382,6 @@ target_include_directories(crash_telemetry_tests PRIVATE mod)
 coop_enable_warnings(crash_telemetry_tests)
 add_test(NAME crash_telemetry_tests COMMAND crash_telemetry_tests)
 set_tests_properties(crash_telemetry_tests PROPERTIES LABELS "integration;crash" TIMEOUT 90)
-
-add_executable(sekiro_remote_player_writer_tests tests/sekiro_remote_player_writer_tests.cpp mod/sekiro_1_06_remote_player_writer.cpp)
-target_include_directories(sekiro_remote_player_writer_tests PRIVATE mod)
-target_link_libraries(sekiro_remote_player_writer_tests PRIVATE coop_core)
-coop_enable_warnings(sekiro_remote_player_writer_tests)
-add_test(NAME sekiro_remote_player_writer_tests COMMAND sekiro_remote_player_writer_tests)
 
 add_test(NAME packet_inspect_rejects_malformed COMMAND packet_inspect --hex 00)
 set_tests_properties(packet_inspect_rejects_malformed PROPERTIES WILL_FAIL TRUE)

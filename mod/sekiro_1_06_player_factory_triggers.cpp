@@ -1,6 +1,9 @@
 #include "sekiro_1_06_player_factory.hpp"
 
+#include "coop_rules.hpp"
 #include "game_mode.hpp"
+#include "pvp_hits.hpp"
+#include "duel_bot.hpp"
 #include "module_directory.hpp"
 #include "sekiro_1_06_avatar_vitals.hpp"
 #include "sekiro_1_06_enemy_sync.hpp"
@@ -44,6 +47,18 @@ std::atomic<bool> g_diagnostics_requested{false};
 enum class Action { check, create, place, relay, relay_status, diagnostics };
 
 void report_relay_stats(Report& report) {
+    const auto bot = duel_bot::stats();
+    report.flag("duel_bot_installed", bot.installed);
+    report.flag("duel_bot_driving", bot.driving);
+    report.flag("duel_bot_finished", bot.finished);
+    report.number("duel_bot_input_calls", static_cast<long long>(bot.input_calls));
+    report.number("duel_bot_synthetic_calls", static_cast<long long>(bot.synthetic_calls));
+    report.number("duel_bot_controls", bot.controls);
+    const auto hits = pvp_hits::stats();
+    report.number("pvp_hits_received", static_cast<long long>(hits.received));
+    report.number("pvp_hits_applied", static_cast<long long>(hits.applied));
+    report.number("pvp_hits_rejected", static_cast<long long>(hits.rejected));
+    report.number("pvp_hits_failed", static_cast<long long>(hits.failed));
     const state_relay::Stats stats = state_relay::stats();
     report.flag("relay_local_attached", stats.local_attached);
     report.flag("relay_remote_attached", stats.remote_attached);
@@ -112,6 +127,35 @@ void run_relay_status(Report& report) noexcept {
 
 void report_character(Report& report, const std::string& prefix, std::uintptr_t chr) {
     using detail::read_value;
+    // Exact sekiro.exe 1.06 profile/fingerprint: SEKIRO_1_06_NETPLAY_FACTS.md.
+    // Provenance: private netai-controller-audit and netai-native-switch exports.
+    constexpr std::uintptr_t kEnemyVtableRva = 0x2A27F28;
+    constexpr std::uintptr_t kControllerOffset = 0x50;
+    constexpr std::uintptr_t kActiveManipulatorOffset = 0x58;
+    constexpr std::uintptr_t kControllerManipulatorOffset = 0x120;
+    constexpr std::uintptr_t kRemoteManipulatorOffset = 0x2008;
+    constexpr std::uintptr_t kManipulatorOwnerOffset = 0x300;
+    constexpr std::uintptr_t kNetIdOffset = 0x78;
+    const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+    std::uintptr_t vtable = 0;
+    if (read_value(chr, vtable) && vtable == base + kEnemyVtableRva) {
+        std::uintptr_t controller = 0, active = 0, bound = 0, remote = 0, owner = 0;
+        std::uint16_t net_id = 0xFFFF;
+        read_value(chr + kNetIdOffset, net_id);
+        read_value(chr + kActiveManipulatorOffset, active);
+        read_value(chr + kRemoteManipulatorOffset, remote);
+        if (read_value(chr + kControllerOffset, controller) && controller != 0) {
+            read_value(controller + kControllerManipulatorOffset, bound);
+        }
+        if (remote != 0) read_value(remote + kManipulatorOwnerOffset, owner);
+        report.number((prefix + "_net_id").c_str(), net_id);
+        report.address((prefix + "_active_ai").c_str(), active);
+        report.address((prefix + "_controller_ai").c_str(), bound);
+        report.address((prefix + "_remote_ai").c_str(), remote);
+        report.address((prefix + "_remote_ai_owner").c_str(), owner);
+        report.flag((prefix + "_ai_binding_matches").c_str(), active != 0 && active == bound);
+        report.flag((prefix + "_remote_ai_owner_matches").c_str(), owner == chr);
+    }
     Transform transform;
     if (detail::read_transform(chr, transform)) detail::report_transform(report, prefix, transform);
     std::uint32_t entity_id = 0;
@@ -173,8 +217,18 @@ void report_nearest_characters(Report& report, const Context& context, const Tra
 
 void run_diagnostics(Report& report) noexcept {
     Context context;
-    report.text("mode", game_mode() == GameMode::pvp ? "pvp" : "coop");
-    report.flag("enemy_sync", enemy_sync::enabled());
+    const auto rules = coop_rules::current();
+    const auto es = enemy_sync::stats();
+    report.text("mode", coop_rules::mode_label(rules.mode));
+    report.flag("enemy_sync", rules.enemy_sync);
+    report.flag("enemy_position_sync", coop_rules::is_enemy_position_sync_active(rules));
+    report.flag("enemy_ai_sync", coop_rules::is_enemy_ai_sync_active(rules));
+    report.flag("allow_partner_warp", coop_rules::is_partner_warp_allowed(rules));
+    report.number("enemy_synced_count", es.synced_enemies);
+    report.number("enemy_client_damage_applied", static_cast<long long>(es.client_damage_applied));
+    report.number("enemy_deaths_synced", static_cast<long long>(es.deaths_synced));
+    report.number("enemy_poses_blended", static_cast<long long>(es.poses_blended));
+    report.number("enemy_poses_snapped", static_cast<long long>(es.poses_snapped));
     report.number("hp_scale_stage", avatar_vitals::scale_stage());
     report.number("hp_scaled_count", avatar_vitals::scaled_count());
     if (!detail::check_world(report, context)) return;

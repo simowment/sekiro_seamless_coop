@@ -2,6 +2,7 @@
 #include "runtime_abi.hpp"
 #include "sekiro_1_06_lifecycle_hook.hpp"
 #include "sekiro_1_06_local_player_reader.hpp"
+#include "coop_partner.hpp"
 #include "mod_messages.hpp"
 #include "sekiro_1_06_avatar_vitals.hpp"
 #include "sekiro_1_06_player_factory.hpp"
@@ -312,15 +313,6 @@ void worker_main() {
                         g_lobby_manager->request_lobby_list();
                     }
 
-                    // F8 — Manual spawn attempt.
-                    if (g_spawn_requested.exchange(false)) {
-                        const bool is_host = (current_role == kSekiroCoopRoleHost);
-                        Sekiro106UiOverlay::set_status("Attempting spawn...");
-                        GameThreadMailbox::instance().enqueue([is_host]() noexcept {
-                            Sekiro106LifecycleHook::attempt_auto_spawn({16777217u}, is_host);
-                        });
-                    }
-
                     // Auto-start session when in lobby (needed for connection).
                     if (current_role == kSekiroCoopRoleClient &&
                         g_lobby_manager->is_in_lobby() && !g_session) {
@@ -406,12 +398,14 @@ void worker_main() {
                         }
                         request_remote_avatar();
                         sekiro106::player_factory::set_remote_avatar_shown(true);
+                        sekiro106::coop_partner::set_connected(true);
                         pump_native_state(*g_session);
                     } else {
                         sekiro106::peer_position::set_latest(std::nullopt);
                         Sekiro106UiOverlay::set_peer_info("None");
                         // The peer left (or has not joined yet): hide its avatar.
                         sekiro106::player_factory::set_remote_avatar_shown(false);
+                        sekiro106::coop_partner::set_connected(false);
                     }
 #endif
 
@@ -612,6 +606,7 @@ int sekiro_coop_runtime_initialize(const SekiroCoopRuntimeConfig* config) noexce
 #endif
 
         // --- Create session with default dependencies ---
+        std::uint32_t effective_role = role;
         std::unique_ptr<coop::CoopSession> session;
         bool client_delayed_start = false;
 
@@ -660,6 +655,7 @@ int sekiro_coop_runtime_initialize(const SekiroCoopRuntimeConfig* config) noexce
                 session = std::make_unique<coop::CoopSession>();
                 error.clear();
                 started = session->start(session_config, error);
+                effective_role = kSekiroCoopRoleClient;
                 Sekiro106UiOverlay::set_role("Client");
                 mod_messages::set_is_host(false);
             }
@@ -694,7 +690,7 @@ int sekiro_coop_runtime_initialize(const SekiroCoopRuntimeConfig* config) noexce
             g_status_hook_calls = Sekiro106LifecycleHook::call_count();
         }
 
-        g_role.store(role);
+        g_role.store(effective_role);
         g_worker_stop.store(false);
         g_worker = new std::thread(worker_main);
 
@@ -813,12 +809,15 @@ void sekiro_coop_runtime_shutdown() noexcept {
             reset_status();
         }
 
+#if !defined(SEKIRO_COOP_TEST_BUILD)
+        sekiro106::coop_partner::set_connected(false);
+        Sekiro106UiOverlay::shutdown();
+#endif
 #if defined(COOP_HAS_STEAM) && !defined(SEKIRO_COOP_TEST_BUILD)
         if (Dyn_SteamAPI_Shutdown) {
             Dyn_SteamAPI_Shutdown();
             debug_log("[sekiro_coop] SteamAPI_Shutdown complete");
         }
-        Sekiro106UiOverlay::shutdown();
 #endif
 
         crash_telemetry::remove();

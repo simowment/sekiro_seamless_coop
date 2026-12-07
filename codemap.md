@@ -2,11 +2,13 @@
 
 ## Responsibility
 
-Produces a seamless co-op mod for Sekiro via `dinput8.dll` proxy injection.
-**Current stage**: read-only player transform transmission. Two processes
-exchange `PlayerState` (position, yaw, velocity) over UDP/GNS. A provisional
-forwarding detour failed its first in-world canary and was removed. No remote
-avatar rendering, game hook, game-state writes, or game-thread mailbox exists.
+Produces a seamless co-op / PvP mod for Sekiro 1.6.0.0 via `dinput8.dll` proxy injection.
+**Current stage**: playable two-player Co-op and PvP prototype. Both peers render as real
+in-game `PlayerIns` avatars driven by relayed native engine state (`1`, `0x18`), with explicit
+host-synced Co-op/PvP rules (`0x81`), idempotent host-authoritative enemy HP/posture/kill sync
+(`0x83`/`0x84`) and drift-gated pose sync (`0x87`), partner HUD with vitals/compass/pings (`0x88`)
+and safe regroup warp, and an ImGui DX11 overlay (`Insert` menu, `F9` HUD). All engine calls run
+on the game thread via the `PeekMessageW` IAT hook and `GameThreadMailbox` with no code patching.
 
 ## System Entry Points & Artifact Names
 

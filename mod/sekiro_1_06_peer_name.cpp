@@ -1,5 +1,6 @@
 #include "sekiro_1_06_peer_name.hpp"
 
+#include "module_directory.hpp"
 #include "sekiro_1_06_state_relay.hpp"
 
 #define WIN32_LEAN_AND_MEAN
@@ -10,6 +11,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <mutex>
 #include <optional>
@@ -72,7 +74,7 @@ std::string steam_persona_name() {
                      nullptr, steam_path, &bytes) != ERROR_SUCCESS) {
         return {};
     }
-    std::ifstream file(std::wstring(steam_path) + L"/config/loginusers.vdf");
+    std::ifstream file(std::filesystem::path(steam_path) / L"config" / L"loginusers.vdf");
     // Each line is `"key" "value"` or a brace; an account block is `"<steamid>" { ... }`.
     const auto value_of = [](const std::string& line, const char* key) -> std::optional<std::string> {
         const std::string quoted = std::string("\"") + key + "\"";
@@ -139,12 +141,31 @@ std::string peer_name() {
     return g_peer_name;
 }
 
+std::string ini_display_name() {
+    wchar_t directory[MAX_PATH] = {};
+    if (!module_directory(reinterpret_cast<const void*>(&ini_display_name), directory, MAX_PATH)) {
+        return {};
+    }
+    const std::wstring ini = std::wstring(directory) + L"\\sekiro_coop.ini";
+    wchar_t wide[34] = {};
+    const DWORD read = GetPrivateProfileStringW(L"network", L"display_name", L"", wide, 34, ini.c_str());
+    if (read == 0 || read >= 33) return {};
+    std::string ascii;
+    ascii.reserve(read);
+    for (DWORD i = 0; i < read; ++i) {
+        if (wide[i] < 0x20 || wide[i] > 0x7E) return {};
+        ascii.push_back(static_cast<char>(wide[i]));
+    }
+    return ascii;
+}
+
 void tick() noexcept {
     if (!g_steam_checked) {
         g_steam_checked = true;
-        const std::string steam_name = steam_persona_name();
+        std::string initial_name = ini_display_name();
+        if (initial_name.empty()) initial_name = steam_persona_name();
         std::lock_guard lock(g_mutex);
-        if (g_local_name.empty()) g_local_name = steam_name.substr(0, kMaxNameBytes);
+        if (g_local_name.empty()) g_local_name = initial_name.substr(0, kMaxNameBytes);
     }
     std::string name, peer;
     bool peer_dirty = false;

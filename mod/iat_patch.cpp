@@ -10,7 +10,7 @@
 #include <cstring>
 
 bool patch_import(const char* dll_name, const char* function_name, std::uintptr_t detour_address,
-                  std::uintptr_t& original_address) noexcept {
+                  std::uintptr_t& original_address, std::uint16_t ordinal) noexcept {
     HMODULE base = GetModuleHandleW(nullptr);
     if (!base) return false;
 
@@ -33,14 +33,15 @@ bool patch_import(const char* dll_name, const char* function_name, std::uintptr_
 
             for (std::size_t i = 0; thunk[i].u1.Function != 0; ++i) {
                 const char* func_name = nullptr;
+                bool matched = false;
                 if (IMAGE_SNAP_BY_ORDINAL(original_thunk[i].u1.Ordinal)) {
-                    continue;
+                    matched = ordinal != 0 && IMAGE_ORDINAL(original_thunk[i].u1.Ordinal) == ordinal;
                 } else {
                     auto import_by_name = reinterpret_cast<PIMAGE_IMPORT_BY_NAME>(reinterpret_cast<std::uintptr_t>(base) + original_thunk[i].u1.AddressOfData);
                     func_name = import_by_name->Name;
                 }
 
-                if (func_name && strcmp(func_name, function_name) == 0) {
+                if (matched || (func_name && function_name && strcmp(func_name, function_name) == 0)) {
                     DWORD old_protect = 0;
                     if (VirtualProtect(&thunk[i].u1.Function, sizeof(std::uintptr_t), PAGE_READWRITE, &old_protect)) {
                         original_address = thunk[i].u1.Function;

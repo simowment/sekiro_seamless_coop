@@ -290,17 +290,46 @@ All **Live** unless marked, game 1.06; code in `mod/sekiro_1_06_player_factory.c
 All **Live** unless marked; code in `mod/`.
 
 **PvP.** Team pairs: functor table `0x143B0CAA0` (34x34); avatar on team `6` is hostile to team `1`.
+Native remote-hit application (static audit, 2026-11-14; same exact profile/hash):
+`FUN_1408d7b10` receives a `0xC0` type-`0x14` record through the global session manager and
+maps its session key to a peer ChrIns. `FUN_140b72a80` initializes attack scratch storage with
+`FUN_140997890`, translates via `FUN_140b680c0(local_damage_module, out, peer_actor, record)`,
+then applies via `FUN_140b68ff0(local_damage_module, peer_actor, out, 0)`. The damage module is
+at `*(local+0x1FF8)+0x98`; its owner is at module `+0x08` (`FUN_140b271d0`), not `+0x10`.
+The output constructor/translator touch through byte `0x231`; an exact padded type size is not
+established. Translator reads the raw record as values; nested helper/range semantics remain
+partially unaudited. Private evidence: `hit-rx-callers`, `hit-apply-leaves`, `hit-record-layout`,
+and ignored `.cache/hit-rx-audit-session.c`, exported using `tools/ghidra_export.ps1`.
+`mod/pvp_hits.cpp` now mirrors those native calls using guarded entries and game-thread queues.
+This bypasses only the missing native session-key lookup by using the existing peer avatar;
+combat outcomes still come from the engine. Live damage/deflect proof remains outstanding.
 Lock-on filter `FUN_14062bf30` needs `chr+0x1A15` bits 0 and 7. Hits need a collision listener
 (only the local player gets one): alloc `FUN_1419de730(size, align, *(0x143D9CE18))`, ctor
 `FUN_140bcfdb0`, store `ChrCtrl(chr+0x50)+0x30`, register `FUN_1409534c0(ctrl+0x28, listener, -1)`.
 
 **Vitals.** `SprjChrDataModule = *(chr+0x1FF8)+0x18`: HP/max `+0x130/+0x134`, posture/max
 `+0x148/+0x14C`. The engine recomputes the avatar's max HP every frame from its own stats
-(`FUN_140bd5ea0`, live 100) and its max posture is 0. The type-1 message carries the sender's HP
-and max HP as u16 at payload offsets `0x38/0x3A` (decoded by `FUN_1408dea40` into state
-`+0x88/+0x8A`, applied by `FUN_140bd64e0` / `FUN_140bd6550`, Static); HP 0 makes the receiver kill
-the avatar (`FUN_1409ee7e0`). Writing a lower HP after that apply is seen as damage every message
+(`FUN_140bd5ea0`, live 100) and its max posture is 0. HP 0 makes the receiver kill the avatar
+(`FUN_1409ee7e0`). Writing a lower HP after packet apply is seen as damage every message
 (`FUN_140b658b0` → `FUN_140b69120`), which keeps the bar's white damage chunk forever.
+
+**Type-1 HP wire correction (2026-11-21, static plus prior live diagnostics).** The previous
+fixed `0x38/0x3A` writes did not reach the HP fields. Nov 14 diagnostics showed the 100-max avatar
+at 100/100 while the receiver still decoded raw peer values such as 280/560. For the exact
+Sekiro 1.06 profile above (`23E174F006A79B56BC993F177109F75695BE73832694465C04FEFE94ECECDF90`,
+binary references `dist_win64_vc2015`, exact compiler build unknown), the constructor
+`FUN_1408d3c60` registers ten ordered fields at the `0x1429f8ca0` codec vtable. The
+`FUN_1408d6560` / `FUN_1408dcc50` codec prefixes two mask bytes and emits only present fields.
+Bits 0 and 1 prepend count-prefixed lists (`FUN_1408d6f20`, `FUN_1408d4800` and the five
+vector decoders `FUN_1408dedf0` through `FUN_1408df4f0`). Bits 2 and 3 select short and extended
+player forms, while bit 4 is a different form. Each player form has its own one-byte mask.
+Bit 0 adds 16 or 28 bytes of transform; bit 1 contributes a 20-byte block (`FUN_1408d67b0` /
+`FUN_1408dcdd0`), with little-endian u16 HP/max at offsets 8/10 relative to that block.
+Bits 5–8 each add a byte, bit 9 adds four bytes, and `FUN_1408d7000` appends 16 bytes.
+`FUN_1408dea40` copies the already-decoded HP/max to `+0x2980/+0x2982`, before
+`FUN_140bd64e0` / `FUN_140bd6550` apply them. The correction in `sekiro_1_06_state_hp.hpp`
+validates the exact layout before editing only the four HP bytes; it adds no game-memory writes.
+Provenance: `tools/ghidra_export.ps1`, local `hp-wire-*` exports, and PE vtable inspection.
 
 **Floating tag (name + HP bar).** Entries: `*(0x143D67408)+0x2354`, 8 x `0x2C` (`FUN_1408c4d10`):
 `+0` handle, `+4/+8` screen x/y, `+0x14` accumulated damage, `+0x18` HP before, `+0x20/+0x24`
@@ -333,6 +362,52 @@ at store `+0x69b0`). The host's AI publishes all three offline (`FUN_1407e54f0`)
 is message 0x46 (`FUN_140a1b320` / `FUN_140a1af40`), gated on the online check `FUN_141072fe0`.
 Switching client enemies to their `NetAIManipulator` and feeding the store froze the client's world
 (every thread waiting; main thread in the frame step `FUN_141194e00`). Cause open.
+
+**Offline handover audit (2026-11-07).** Exact profile/fingerprint as above; compiler remains
+unknown. Private exports `netai-handover-audit/decompiled.c`, `netai-xrefs/decompiled.c`, and
+`netai-ctor-callers/decompiled.c`, produced/read with `tools/ghidra_export.ps1`:
+
+- `FUN_1407ea400` (RVA `0x7EA400`, NetAI vtable byte offset `0x30`) initializes position/facing
+  at object offsets `0x350/0x360`, clears motion at `0x370..0x38F`, and resets two native state
+  objects at `0x3A0/0x3E0`. The current relay's active-pointer swap does not call this routine.
+  Whether another engine path already initialized it before the swap is **unverified**.
+- `FUN_140a11f60` creates both manipulators, binds the NetAI id through `FUN_1407ea4c0`,
+  selects the local manipulator, then binds the controller through `FUN_1407e8830` and
+  `FUN_1407de3d0`. A valid handover must establish which controller bindings must change;
+  replacing only `EnemyIns+0x58` is not yet a verified handover contract.
+- Position getter `FUN_140a1bd10` consumes flag `0x01` and sets `0x100`. Action getter
+  `FUN_140a1ae90` tests flag `0x04`, and `FUN_140a1b2d0` clears it after application.
+  None of these three routines contains a lock acquisition in the exported decompilation.
+  This weakens a direct getter-lock explanation but does **not** exclude a lock elsewhere.
+- `FUN_140a1af40` is the online-gated native action receive path. Its presence alone does not
+  prove a native online session is required by the NetAI update routine.
+
+Next evidence: trace the engine's normal manipulator handover/caller of the initializer and
+capture thread stacks during a bounded live reproduction. Do not call initialization or change
+controller fields based solely on these observations. No root cause is claimed yet.
+
+**Normal handover traced.** Private `netai-controller-audit` and `netai-native-switch` exports
+confirm `FUN_140a14b50` (RVA `0xA14B50`, EnemyIns vtable byte offset `0x128`) selects local/remote
+AI using ownership plus its boolean argument. On switching to remote it calls remote vtable
+slot 31 (`+0xF8`, `FUN_1407ea3c0`), selects the active pointer at enemy `+0x58`, initializes the
+new manipulator through slot 6 (`+0x30`) using `FUN_1409f0870` / `FUN_1409eec10` outputs, then
+calls `FUN_1407de3d0` on the controller at enemy `+0x50`. That binding routine writes controller
+`+0x120` and invokes manipulator slot 2 (`+0x10`) with the controller's owner. The existing relay
+does not execute these steps. This is a verified handover mismatch, **not yet proof of the freeze
+cause**. Calling the whole switch routine with false is not sufficient to force remote ownership:
+its `FUN_140a4a650` ownership check can still select local AI.
+
+Nearest-character diagnostics now report active/controller/remote AI pointers and remote owner
+for exact EnemyIns vtable RVA `0x2A27F28`, plus binding-match booleans, so the mismatch can be
+checked on the next live capture without enabling additional writes.
+
+**Handover implementation (experimental).** `mod/sekiro_1_06_enemy_handover.cpp` now follows
+the observed remote reset/init/bind sequence and uses `FUN_140a14b50(chr, true)` for local
+restoration. Calls validate mapped entry bytes and EnemyIns/NetAI vtables first; the enclosing
+runtime's executable fingerprint gate remains required. Native owner setter `FUN_1407e3dd0`
+stores the character at manipulator `+0x300` (not `+0x10`); diagnostics corrected accordingly.
+The change is statically grounded but awaits a bounded live canary. SEH contains native faults;
+it does not contain a native deadlock or prove that the handover resolves the observed freeze.
 
 **Input.** `sekiro.exe` imports `ClipCursor`, `SetCursorPos`, `GetCursorPos`, `ShowCursor`; the
 camera recentres the cursor every frame.
