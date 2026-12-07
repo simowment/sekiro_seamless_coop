@@ -46,3 +46,12 @@ Sekiro_Client
 __pycache__/
 *.py[cod]
 .pytest_cache/
+
+# Local agent instructions, safety stops, and scratch artifacts
+AGENTS.md
+STOP_SEKIRO_LAUNCH
+/scratch/
+message.txt
+in_game_screenshot.png
+test_screen.png
+swirled_lenses_shader.html
