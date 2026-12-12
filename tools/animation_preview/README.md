@@ -14,6 +14,8 @@ pwsh -File tools/sekiro_extract_animations.ps1 -Character c0000
 python tools/animation_preview/preview_server.py
 ```
 
+The viewer looks for `pwsh` on `PATH`, then in the standard Windows PowerShell 7 install folder, then in a registered Codex runtime. This works from a Windows PowerShell 5.1 terminal without changing your system settings. The standalone extraction command above still requires `pwsh` on `PATH` or the full path to `pwsh.exe`.
+
 Skip the extraction command if you already have an export. Use `-Character all` on the extractor to include other characters. If Sekiro is installed elsewhere use `-GameDir` for the extractor and `--game-dir` for the viewer. `--library` points at the export folder containing `bundles/`; `--studio-dir` points at the DS Anim Studio release folder. If both defaults exist, the viewer opens `.cache/animations/all` before `.cache/animations/c0000`. `--no-open` prints the URL without launching a browser. Stop the server with Ctrl+C.
 
 The native view displays joints and root motion, not a game mesh, audio, effects, or combat events. It supports Sekiro's spline-compressed clips with a matching skeleton and the original bundle present. An unsupported clip reports a decode error instead of substituting another animation.
@@ -40,3 +42,5 @@ npm test
 ```
 
 The browser tests decode and scrub real clips. The enemy and textured tests skip if their optional local inputs are absent. Those inputs are never fetched by the tests.
+
+To check the Windows fallback on a machine with a standard or Codex installation, run the same tests from a terminal where `Get-Command pwsh` finds nothing. The viewer must still decode the first clip.

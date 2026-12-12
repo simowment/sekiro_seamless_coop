@@ -1,18 +1,21 @@
 import { expect, test } from '@playwright/test';
 
+// Starting PowerShell and loading the native decoder can exceed 5 s on a cold machine.
+const decodeOptions = { timeout: 30_000 };
+
 test('decodes Ichimonji and scrubs the native rig', async ({ page }) => {
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.goto('/');
     await expect(page.getByRole('heading', { name: 'Ichimonji' })).toBeVisible();
-    await expect(page.locator('#status')).toContainText(/146 joints · 95 frames/);
+    await expect(page.locator('#status')).toContainText(/146 joints · 95 frames/, decodeOptions);
     await expect(page.locator('#viewport canvas')).toBeVisible();
     await page.getByRole('button', { name: 'Pause' }).click();
     await page.getByRole('slider', { name: 'Timeline' }).fill('1.33');
     await expect(page.locator('#clock')).toHaveText('1.33 / 3.13 s');
     await page.getByRole('searchbox').fill('sword thrust');
     await page.getByRole('button', { name: 'Sword thrust' }).click();
-    await expect(page.locator('#status')).toContainText('66 frames');
+    await expect(page.locator('#status')).toContainText('66 frames', decodeOptions);
     expect(errors).toEqual([]);
 });
 
@@ -24,7 +27,7 @@ test('loads a different native character from the full extraction', async ({ pag
     await page.selectOption('#character', enemy.character);
     await page.getByRole('searchbox').fill(enemy.name);
     await page.getByRole('button', { name: new RegExp(enemy.name) }).first().click();
-    await expect(page.locator('#status')).toContainText(/\d+ joints · \d+ frames/);
+    await expect(page.locator('#status')).toContainText(/\d+ joints · \d+ frames/, decodeOptions);
 });
 
 test('bakes a textured Ichimonji model and scrubs the actual GLB', async ({ page, request }, info) => {
@@ -35,7 +38,7 @@ test('bakes a textured Ichimonji model and scrubs the actual GLB', async ({ page
         if (message.type() === 'error' && /blob:|texture|GLTFLoader/i.test(message.text())) imageErrors.push(message.text());
     });
     await page.goto('/');
-    await expect(page.locator('#status')).toContainText('95 frames');
+    await expect(page.locator('#status')).toContainText('95 frames', decodeOptions);
     const download = page.waitForResponse(response => /\/api\/clip\/\d+\/banana$/.test(response.url()));
     await page.selectOption('#mode', 'banana');
     const response = await download;

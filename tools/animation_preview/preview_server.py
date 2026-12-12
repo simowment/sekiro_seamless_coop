@@ -69,17 +69,49 @@ def catalog(library: Path) -> list[Clip]:
     return clips
 
 
+def find_pwsh() -> Path:
+    executable = shutil.which('pwsh')
+    if executable:
+        return Path(executable)
+    if os.name == 'nt':
+        for folder in ('ProgramW6432', 'ProgramFiles'):
+            if folder in os.environ:
+                candidate = Path(os.environ[folder]) / 'PowerShell' / '7' / 'pwsh.exe'
+                if candidate.is_file():
+                    return candidate
+
+        # A normal terminal doesn't inherit Codex's PATH. Ask Windows for the
+        # registered runtime instead of depending on a versioned WindowsApps path.
+        shell = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+        if shell.is_file():
+            query = ("[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
+                     "Get-AppxPackage -Name 'OpenAI.CodexPrimaryRuntime.*' | "
+                     "Where-Object PublisherId -eq '3k8sg7r9htsxt' | "
+                     "Sort-Object Version -Descending | Select-Object -ExpandProperty InstallLocation")
+            try:
+                result = subprocess.run([shell, '-NoProfile', '-NonInteractive', '-Command', query],
+                                        capture_output=True, encoding='utf-8', errors='replace',
+                                        timeout=10, creationflags=subprocess.CREATE_NO_WINDOW)
+            except subprocess.TimeoutExpired as exc:
+                raise ValueError('PowerShell lookup timed out. Add PowerShell 7.2+ to PATH.') from exc
+            for location in result.stdout.splitlines():
+                root = Path(location)
+                candidate = root / 'dependencies/native/powershell/pwsh.exe'
+                if root.is_absolute() and candidate.is_file():
+                    return candidate
+    raise ValueError('PowerShell 7.2+ is required. Install Microsoft.PowerShell or add pwsh to PATH, '
+                     'then reopen the terminal. Windows PowerShell 5.1 cannot decode HKX files.')
+
+
 class Preview:
     def __init__(self, args: argparse.Namespace, scratch: Path):
         self.args = args
         self.clips = catalog(args.library)
         self.scratch = scratch
         self.run_lock = threading.Lock()
-        self.pwsh = shutil.which('pwsh')
+        self.pwsh = find_pwsh()
         self.banana_ready = (all((args.model_dir / name).is_file() for name in BANANA_FILES)
                              and (args.ueformat / 'io_scene_ueformat' / '__init__.py').is_file())
-        if not self.pwsh:
-            raise ValueError('PowerShell 7 (pwsh) is required.')
         for name in ('SoulsFormats.dll', 'Havoc.dll', 'SoulsAssetPipeline.dll'):
             if not (args.studio_dir / name).is_file():
                 raise ValueError(f'{name} is missing. Point --studio-dir at the DS Anim Studio release folder.')
