@@ -4,7 +4,7 @@
 //
 // Single source of truth for:
 //   - Active gameplay ruleset (Co-op vs PvP, friendly fire, enemy sync, position sync, partner warp)
-//   - Host -> client 0x81 settings wire encoding/decoding (backwards-compatible with 3-byte packets)
+//   - Host -> client 0x81 settings wire encoding/decoding
 //   - INI loading/saving beside the runtime DLL (sekiro_coop.ini [gameplay] and [network] display_name)
 
 #include "game_mode.hpp"
@@ -16,8 +16,7 @@
 
 namespace coop_rules {
 
-inline constexpr std::size_t kWireSettingsSize = 5;
-inline constexpr std::size_t kLegacyWireSettingsSize = 3;
+inline constexpr std::size_t kWireSettingsSize = 9;
 
 struct CoopSettings {
     GameMode mode = GameMode::coop;
@@ -25,6 +24,10 @@ struct CoopSettings {
     bool enemy_position_sync = true;  // Drift-gated smooth enemy position/yaw sync
     bool enemy_ai_sync = false;       // Experimental NetAIManipulator handover (off by default)
     bool allow_partner_warp = true;   // Safe regroup teleport to connected partner (Co-op only)
+    bool world_flag_sync = true;      // Host->client current-area doors, idols, encounters & area bosses
+    bool item_share = true;           // Real-time Co-op loot & quest ItemLot sharing (0x8B)
+    bool follow_host_warp = true;     // Auto-follow host Sculptor's Idol fast-travel (0x8C)
+    bool projectile_sync = true;      // Native player projectile / prosthetic bullet sync (0x8D)
 
     bool operator==(const CoopSettings&) const = default;
 };
@@ -32,9 +35,9 @@ struct CoopSettings {
 // Mode presets with sensible, understandable defaults.
 [[nodiscard]] constexpr CoopSettings default_settings_for_mode(GameMode mode) noexcept {
     if (mode == GameMode::pvp) {
-        return {GameMode::pvp, false, false, false, false};
+        return {GameMode::pvp, false, false, false, false, false, false, false, true};
     }
-    return {GameMode::coop, true, true, false, true};
+    return {GameMode::coop, true, true, false, true, true, true, true, true};
 }
 
 // Explicit rule predicates derived from CoopSettings.
@@ -58,10 +61,29 @@ struct CoopSettings {
     return s.enemy_sync && s.enemy_ai_sync;
 }
 
-// Enforce mode invariants (e.g., partner warp is never active in PvP; sub-toggles require enemy_sync).
+[[nodiscard]] constexpr bool is_world_flag_sync_active(const CoopSettings& s) noexcept {
+    return s.mode == GameMode::coop && s.world_flag_sync;
+}
+
+[[nodiscard]] constexpr bool is_item_share_active(const CoopSettings& s) noexcept {
+    return s.mode == GameMode::coop && s.item_share;
+}
+
+[[nodiscard]] constexpr bool is_follow_host_warp_active(const CoopSettings& s) noexcept {
+    return s.mode == GameMode::coop && s.follow_host_warp;
+}
+
+[[nodiscard]] constexpr bool is_projectile_sync_active(const CoopSettings& s) noexcept {
+    return s.projectile_sync;
+}
+
+// Enforce mode invariants (e.g., partner warp, world flags, item share & idol follow are off in PvP).
 [[nodiscard]] constexpr CoopSettings sanitize_settings(CoopSettings s) noexcept {
     if (s.mode == GameMode::pvp) {
         s.allow_partner_warp = false;
+        s.world_flag_sync = false;
+        s.item_share = false;
+        s.follow_host_warp = false;
     }
     if (!s.enemy_sync) {
         s.enemy_position_sync = false;
@@ -77,7 +99,7 @@ struct CoopSettings {
 // Human-readable summary of active rules for HUD / menu display.
 [[nodiscard]] std::string format_rules_summary(const CoopSettings& s);
 
-// Host -> client 0x81 wire encoding (5 bytes; decoder also accepts legacy 3-byte packets).
+// Host -> client 0x81 wire encoding (5 bytes).
 void encode_wire_settings(const CoopSettings& s,
                           std::array<std::uint8_t, kWireSettingsSize>& out) noexcept;
 [[nodiscard]] bool decode_wire_settings(const std::uint8_t* data, std::size_t size,

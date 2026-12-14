@@ -36,9 +36,31 @@ Requires the MSVC 2015–2022 x64 redistributable and a running Steam client. Ba
   area, 3 s cooldown). If unavailable, the menu explicitly states why.
 - **Quick Callout Pings (`0x88`)**: Send **Regroup**, **Enemy Ahead**, or **Ready** pings from
   the menu; your partner sees the callout with distance and direction on their HUD.
+- **World Progress & Boss Sync (Current Area, Host-Authoritative)**: When paired in the same
+  area with `world_flag_sync=true`, the host replicates unlocked Sculptor's Idols, doors/shortcuts/
+  map interactions, cleared area encounters, and same-area boss victories to the client via
+  Sekiro's guarded native `SetEventFlag` (`0x6C4520`), while keeping story branches and personal
+  treasure pickups on each player's own save. Active boss fights display a live Boss Co-op banner
+  on the `F9` HUD (`[BOSS SYNCED]` or `[ENTER ARENA TO SYNC]`), and session events (`0x8A`) sync
+  Sculptor's Idol rests and notify in-place resurrection vs. true death.
+- **Real-Time Loot & Quest Item Sharing (`0x8B`)**: Newly picked-up unique `ItemLotParam` rewards
+  are broadcast cross-area and awarded natively via `MapItemMan::AwardItemLot` (`0x918810`)—even
+  after loading screens or cutscenes—only if the peer has not already collected that lot.
+- **Follow-Host Sculptor's Idol Travel (`0x8C`)**: When the host travels via a Sculptor's Idol,
+  the client follows automatically (`follow_host_warp=true`) or on demand via **`[F8]`** / the
+  `[Insert]` menu.
+- **Native Player Projectile Sync (`0x8D`)**: Shurikens and prosthetic projectiles spawn natively
+  as `BulletIns` owned by the partner avatar (full damage, guard, and deflect support).
+- **Hideable FromSoftware-Style Top-Left HUD & Skin Toggle**: Toggle the sleek borderless
+  FromSoftware-style partner HP/posture bar in the top-left, hide the entire HUD anytime with
+  **`[F9]`** (`[ui] show_hud`), and switch your partner live between **Real Wolf skin** and
+  **White Phantom glow** (`[ui] phantom_appearance`).
+- **GitHub Releases Auto-Updater**: Checks `simowment/sekiro_seamless_coop` Releases in the
+  background, verifies SHA-256 checksums (`SHA256SUMS.txt`) and x64 PE headers, stages updates
+  as `*.pending`, and applies them atomically on next launch without overwriting `sekiro_coop.ini`.
 - **Runtime Mode Switch**: The host can switch between **Co-op** and **PvP** at any time from the
   `[Insert]` menu; rules are synced automatically to the client every 2 s (`0x81`). Click
-  **Save to INI** to persist mode, rules, and display name to `sekiro_coop.ini`.
+  **Save to INI** to persist mode, rules, UI preferences, and display name to `sekiro_coop.ini`.
 
 ## Settings (`sekiro_coop.ini`)
 
@@ -56,6 +78,20 @@ enemy_sync=true      ; shared host-authoritative enemy HP, posture & kills
 enemy_position_sync=true ; drift-gated smooth enemy position & yaw sync
 enemy_ai_sync=false  ; experimental native NetAI handover (off by default)
 allow_partner_warp=true ; safe regroup warp in Co-op (always off in PvP)
+world_flag_sync=true ; host->client current-area doors, idols, encounters & area bosses
+item_share=true      ; real-time Co-op ItemLot loot & quest item sharing (cross-area)
+follow_host_warp=true ; auto-follow host Sculptor's Idol fast-travel (false = manual [F8])
+projectile_sync=true ; native player projectile / prosthetic bullet sync
+
+[ui]
+show_hud=true           ; show/hide top-left HUD overlay ([F9])
+fromsoft_party_hud=true ; borderless FromSoftware-style top-left partner HP & posture bar
+show_status_strip=false ; always show technical status strip above partner bar
+phantom_appearance=false ; false = real Wolf skin, true = white phantom glow
+
+[updater]
+auto_update=true        ; check GitHub Releases on startup
+auto_download=true      ; stage SHA-256 verified updates for next launch
 ```
 
 Two instances on one PC: start `sekiro.exe` twice with `role=host`; the second instance cannot
@@ -63,8 +99,9 @@ bind port 27050 and automatically joins the first as client on `127.0.0.1`.
 
 ## Controls in Game
 
-- **`Insert`**: Open/close the Co-op menu (rules, Warp to Partner, pings, display name, Save to INI, lobbies, diagnostics).
-- **`F9`**: Show/hide the compact Co-op HUD.
+- **`Insert`**: Open/close the Co-op menu (rules, HUD & skin toggles, auto-updater, Warp to Partner, pings, display name, Save to INI, lobbies, diagnostics).
+- **`F8`**: Manually follow the host's last Sculptor's Idol travel (when `follow_host_warp=false`).
+- **`F9`**: Show/hide the top-left Co-op HUD.
 - **Diagnostics**: Click **Write diagnostics** in the menu, or write any new value into
   `sekiro_coop_diag.trigger` beside the DLL; each game writes `sekiro_coop_diag_<pid>.json`.
 - **Crash reports**: Written to `sekiro_coop_crash.log` and `sekiro_coop_crash.dmp` beside the DLL.

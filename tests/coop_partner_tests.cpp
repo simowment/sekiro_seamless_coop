@@ -32,11 +32,11 @@ int main() {
     PingMessage bad_ping{PingKind::regroup, std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f};
     check(!encode_ping(bad_ping, wire), "reject NaN ping coordinates");
 
-    // 2. Relative compass bearing math (Sekiro yaw=0 faces -Z, right is +X).
+    // 2. Relative compass bearing math (Sekiro left-handed Y-up: yaw=0 faces -Z, right is -X).
     const float origin[3] = {0.0f, 0.0f, 0.0f};
     const float ahead[3] = {0.0f, 0.0f, -10.0f};
-    const float right[3] = {10.0f, 3.0f, 0.0f};
-    const float left[3] = {-10.0f, -2.0f, 0.0f};
+    const float right[3] = {-10.0f, 3.0f, 0.0f};
+    const float left[3] = {10.0f, -2.0f, 0.0f};
     const float behind[3] = {0.0f, 0.0f, 10.0f};
     const float here[3] = {0.1f, 0.0f, -0.1f};
 
@@ -53,6 +53,16 @@ int main() {
     check(b.valid && std::string(b.direction) == "Behind", "bearing Behind at yaw 0");
     b = compute_partner_bearing(origin, 0.0f, here);
     check(b.valid && std::string(b.direction) == "Here", "bearing Here within 0.5m");
+
+    // Live Ashina Outskirts coordinates (yaw = -1.958): peer stood Ahead-Right of host on screen.
+    const float live_host[3] = {169.934f, -46.547f, -157.100f};
+    const float live_client[3] = {170.759f, -46.448f, -157.301f};
+    b = compute_partner_bearing(live_host, -1.958f, live_client);
+    check(b.valid && std::string(b.direction) == "Ahead-Right",
+          "live host -> client bearing is Ahead-Right");
+    b = compute_partner_bearing(live_client, -1.958f, live_host);
+    check(b.valid && std::string(b.direction) == "Behind-Left",
+          "live client -> host bearing is Behind-Left");
 
     const float nan_pos[3] = {std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f};
     check(!compute_partner_bearing(nan_pos, 0.0f, ahead).valid, "bearing rejects NaN");

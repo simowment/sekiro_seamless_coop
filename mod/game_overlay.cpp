@@ -1,5 +1,6 @@
 #include "game_overlay.hpp"
 
+#include "duel_bot.hpp"
 #include "iat_patch.hpp"
 
 #define WIN32_LEAN_AND_MEAN
@@ -52,24 +53,26 @@ std::atomic<long> g_game_cursor_x{0};
 std::atomic<long> g_game_cursor_y{0};
 
 // The game steers the camera with the mouse by recentring the cursor every frame (SetCursorPos,
-// GetCursorPos, ClipCursor; sekiro.exe imports). While the menu is open the cursor must move
-// freely: the game's clip and recentre requests are dropped, and the game reads back the position
-// it last asked for, so it sees no mouse movement. The overlay reads the real position through its
-// own import.
+// GetCursorPos, ClipCursor; sekiro.exe imports). While the menu is open — or while running in
+// off-screen headless test mode — the game must NEVER clip or move the OS cursor.
+bool block_game_cursor() noexcept {
+    return g_menu_open.load() || duel_bot::stats().headless;
+}
+
 BOOL WINAPI overlay_clip_cursor(const RECT* rect) {
-    if (g_menu_open.load()) return g_original_clip_cursor(nullptr);
+    if (block_game_cursor()) return g_menu_open.load() ? g_original_clip_cursor(nullptr) : TRUE;
     return g_original_clip_cursor(rect);
 }
 
 BOOL WINAPI overlay_set_cursor_pos(int x, int y) {
     g_game_cursor_x.store(x);
     g_game_cursor_y.store(y);
-    if (g_menu_open.load()) return TRUE;
+    if (block_game_cursor()) return TRUE;
     return g_original_set_cursor_pos(x, y);
 }
 
 BOOL WINAPI overlay_get_cursor_pos(POINT* point) {
-    if (g_menu_open.load() && point != nullptr) {
+    if (block_game_cursor() && point != nullptr) {
         point->x = g_game_cursor_x.load();
         point->y = g_game_cursor_y.load();
         return TRUE;
@@ -83,6 +86,13 @@ bool is_input_message(UINT message) {
 }
 
 LRESULT CALLBACK overlay_wndproc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+    // While the opt-in PvP duel_bot is actively driving (or running in off-screen headless test
+    // mode), ignore deactivation so background instances keep polling XInput without stealing focus.
+    if ((message == WM_ACTIVATE && LOWORD(wparam) == WA_INACTIVE) ||
+        (message == WM_ACTIVATEAPP && wparam == FALSE) || message == WM_KILLFOCUS) {
+        const auto bot = duel_bot::stats();
+        if (bot.driving || (bot.headless && !bot.finished)) return 0;
+    }
     if (message == WM_KEYDOWN && wparam == kToggleKey && (lparam & (1 << 30)) == 0) {
         const bool open = !g_menu_open.load();
         g_menu_open.store(open);

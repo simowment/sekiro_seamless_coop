@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(sekiro_coop_prototype VERSION 0.1.0 LANGUAGES CXX)
+project(sekiro_coop_prototype VERSION 0.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -182,13 +182,20 @@ add_library(sekiro_coop SHARED
     mod/duel_bot.cpp
     mod/pvp_hits.cpp
     mod/mod_messages.cpp
+    mod/gameplay_link.cpp
+    mod/sekiro_1_06_world_sync.cpp
+    mod/sekiro_1_06_item_sync.cpp
+    mod/sekiro_1_06_idol_warp.cpp
+    mod/sekiro_1_06_bullet_sync.cpp
     mod/sekiro_1_06_avatar_vitals.cpp
     mod/sekiro_1_06_enemy_sync.cpp
     mod/sekiro_1_06_enemy_handover.cpp
     mod/sekiro_1_06_peer_name.cpp
     mod/sekiro_1_06_ui_overlay.cpp
+    mod/ui_prefs.cpp
+    mod/auto_updater.cpp
 )
-target_link_libraries(sekiro_coop PRIVATE coop_core coop_imgui)
+target_link_libraries(sekiro_coop PRIVATE coop_core coop_imgui winhttp)
 target_include_directories(sekiro_coop PRIVATE mod)
 target_compile_definitions(sekiro_coop PRIVATE SEKIRO_COOP_EXPORTS)
 if(COOP_ENABLE_GNS)
@@ -228,13 +235,20 @@ add_library(sekiro_coop_test_runtime SHARED
     mod/duel_bot.cpp
     mod/pvp_hits.cpp
     mod/mod_messages.cpp
+    mod/gameplay_link.cpp
+    mod/sekiro_1_06_world_sync.cpp
+    mod/sekiro_1_06_item_sync.cpp
+    mod/sekiro_1_06_idol_warp.cpp
+    mod/sekiro_1_06_bullet_sync.cpp
     mod/sekiro_1_06_avatar_vitals.cpp
     mod/sekiro_1_06_enemy_sync.cpp
     mod/sekiro_1_06_enemy_handover.cpp
     mod/sekiro_1_06_peer_name.cpp
     mod/sekiro_1_06_ui_overlay.cpp
+    mod/ui_prefs.cpp
+    mod/auto_updater.cpp
 )
-target_link_libraries(sekiro_coop_test_runtime PRIVATE coop_core coop_imgui)
+target_link_libraries(sekiro_coop_test_runtime PRIVATE coop_core coop_imgui winhttp)
 target_include_directories(sekiro_coop_test_runtime PRIVATE mod)
 target_compile_definitions(sekiro_coop_test_runtime PRIVATE
     SEKIRO_COOP_EXPORTS
@@ -322,9 +336,30 @@ if(WIN32)
     add_test(NAME duel_bot_policy_tests COMMAND duel_bot_policy_tests)
     add_executable(enemy_sync_tests tests/enemy_sync_tests.cpp mod/sekiro_1_06_state_relay.cpp
                    mod/sekiro_1_06_enemy_handover.cpp mod/coop_rules.cpp mod/game_mode.cpp)
+    target_include_directories(enemy_sync_tests PRIVATE include)
     target_compile_features(enemy_sync_tests PRIVATE cxx_std_20)
     coop_enable_warnings(enemy_sync_tests)
     add_test(NAME enemy_sync_tests COMMAND enemy_sync_tests)
+    add_executable(item_sync_tests tests/item_sync_tests.cpp)
+    target_include_directories(item_sync_tests PRIVATE mod)
+    target_compile_features(item_sync_tests PRIVATE cxx_std_20)
+    coop_enable_warnings(item_sync_tests)
+    add_test(NAME item_sync_tests COMMAND item_sync_tests)
+    add_executable(idol_warp_tests tests/idol_warp_tests.cpp)
+    target_include_directories(idol_warp_tests PRIVATE mod)
+    target_compile_features(idol_warp_tests PRIVATE cxx_std_20)
+    coop_enable_warnings(idol_warp_tests)
+    add_test(NAME idol_warp_tests COMMAND idol_warp_tests)
+    add_executable(bullet_sync_tests tests/bullet_sync_tests.cpp)
+    target_include_directories(bullet_sync_tests PRIVATE mod)
+    target_compile_features(bullet_sync_tests PRIVATE cxx_std_20)
+    coop_enable_warnings(bullet_sync_tests)
+    add_test(NAME bullet_sync_tests COMMAND bullet_sync_tests)
+    add_executable(auto_update_tests tests/auto_update_tests.cpp mod/ui_prefs.cpp)
+    target_include_directories(auto_update_tests PRIVATE mod)
+    target_compile_features(auto_update_tests PRIVATE cxx_std_20)
+    coop_enable_warnings(auto_update_tests)
+    add_test(NAME auto_update_tests COMMAND auto_update_tests)
 endif()
 target_link_libraries(protocol_tests PRIVATE coop_core)
 coop_enable_warnings(protocol_tests)
@@ -334,6 +369,12 @@ add_executable(session_tests tests/session_tests.cpp)
 target_link_libraries(session_tests PRIVATE coop_net_test_support)
 coop_enable_warnings(session_tests)
 add_test(NAME session_tests COMMAND session_tests)
+
+add_executable(gameplay_link_tests tests/gameplay_link_tests.cpp mod/gameplay_link.cpp)
+target_link_libraries(gameplay_link_tests PRIVATE coop_core)
+target_include_directories(gameplay_link_tests PRIVATE mod)
+coop_enable_warnings(gameplay_link_tests)
+add_test(NAME gameplay_link_tests COMMAND gameplay_link_tests)
 
 add_executable(session_clock_tests tests/session_clock_tests.cpp)
 target_link_libraries(session_clock_tests PRIVATE coop_net_test_support)

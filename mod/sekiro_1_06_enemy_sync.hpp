@@ -13,6 +13,8 @@
 #include <cstdint>
 #include <vector>
 
+namespace sekiro106::world_sync { struct Snapshot; }
+
 namespace sekiro106::enemy_sync {
 
 inline constexpr std::uint8_t kStatesMessageType = 0x83;     // host -> client: HostEnemyState[]
@@ -40,7 +42,13 @@ void set_ai_enabled(bool enabled) noexcept;
 [[nodiscard]] Stats stats() noexcept;
 
 // Game thread, every frame (throttled internally).
-void tick(bool is_host) noexcept;
+void tick(bool is_host, const world_sync::Snapshot& campaign) noexcept;
+
+// Game thread (host): returns true once when a multi-enemy Sculptor's Idol respawn wave is detected.
+[[nodiscard]] bool consume_idol_rest_detected() noexcept;
+
+// Game thread (client): clears stale death latches and releases remote AI after host Idol rest.
+void notify_idol_rest() noexcept;
 
 // Any thread: a 0x83 / 0x84 / 0x85 / 0x87 message from the peer.
 void receive(std::uint8_t type, const std::uint8_t* data, std::size_t size) noexcept;

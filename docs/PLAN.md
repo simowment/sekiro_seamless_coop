@@ -30,10 +30,19 @@ Legend: ✅ verified live · 🟡 built, not verified live · ⚠️ broken/expe
   16 B client→host) eliminates lost hits, double-damage, and HP snap-back. Drift-gated smooth
   position + yaw sync (`0x87` 20 B at 15 Hz) skips dead enemies, ignores `<0.35 m` jitter, blends
   up to `6 m`, and snaps beyond `6 m`. Both peers need the new DLL; live two-player check pending.
+- 🟡 World progress & boss sync (`world_sync_apply.hpp`, `sekiro_1_06_world_sync.cpp`, `coop_session_events.hpp`):
+  host→client current-area replication of doors/interactions, Sculptor's Idols, cleared encounters,
+  and same-area boss completions via guarded `SprjEventFlagMan::SetEventFlag` (`0x6C4520`, 19-byte
+  prologue + SEH, strictly local-catalogue monotonic `0->1`; story & pickups remain per-save).
+  Compact HUD shows live Boss Co-op banner (`[BOSS SYNCED]` / `[ENTER ARENA TO SYNC]`); session
+  events (`0x8A`) coordinate Idol rests (ledger reset) and distinguish in-place Sekiro resurrection
+  from true death/Idol respawn. Built and unit-tested; live two-player verification pending.
 - ⚠️ C2 AI relay (`0x85`, hidden under Advanced/Experimental in menu, off by default): client
-  enemies switched to `NetAIManipulator`. Froze the client on first live test; repaired handover
-  (`sekiro_1_06_enemy_handover.*`) is statically grounded and unit-guarded, awaiting live canary.
-- ⬜ C3 aggro on either player. ⬜ C4 bosses (fog gate, phases, death credit).
+  enemies switched to `NetAIManipulator`. Handover (`sekiro_1_06_enemy_handover.*`) now enforces
+  `vtable[0x578]` inactive check, synchronizes `NetStore` ownership bit 15 (`FUN_140a19b10`), and
+  validates record bounds/finiteness (`is_valid_netai_record`) before store writes; awaiting live canary.
+- 🟡 C3 multi-player aggro: `FUN_140a4ce60` confirmed statically to resolve all players in `WCM+0x40`
+  (including slot 1 remote avatar on ally team); live verification pending.
 
 **Co-op partner mechanics & UI**
 - ✅ ImGui overlay: `Insert` menu, `F9` compact HUD; mouse works in the menu (cursor hooks).
@@ -96,13 +105,15 @@ and per-process diagnostic snapshots are private under `analysis/captures/pvp_li
 | --- | --- | --- |
 | 1, 0x18 | both | engine state / behaviour messages (relayed raw) |
 | 0x80 | both | vitals (HP, max HP, posture, max posture) |
-| 0x81 | host→client | settings (5 B; legacy 3 B accepted): mode, enemy sync, enemy AI, enemy pos, partner warp |
+| 0x81 | host→client | settings (6 B): mode, enemy sync, enemy AI, enemy pos, partner warp, world flag sync |
 | 0x82 | both | equipment record (0xA0) |
 | 0x83 / 0x84 | host→client / client→host | host enemy state+acks+generation (24 B) / cumulative client damage (16 B) |
 | 0x85 | host→client | enemy net-store records (C2 experimental) |
 | 0x86 | both | player name (UTF-8, ≤64 B) |
 | 0x87 | host→client | enemy poses: u32 entity id + x, y, z, yaw (20 B) |
 | 0x88 | both | co-op callout ping: u8 kind (1=regroup, 2=danger, 3=ready) + x, y, z (13 B) |
+| 0x89 | both | world milestones snapshot (40 B): area idols, encounters, bosses, interactions, stories, pickups |
+| 0x8A | both | session event (8 B): u8 kind (1=idol_rest, 2=resurrected, 3=true_death) + area |
 
 ## Live test workflow
 

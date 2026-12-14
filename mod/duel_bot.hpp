@@ -3,7 +3,7 @@
 
 namespace duel_bot {
 struct Stats {
-    bool installed, driving, finished;
+    bool installed, driving, finished, headless;
     std::uint64_t input_calls, synthetic_calls;
     unsigned long controls;
 };

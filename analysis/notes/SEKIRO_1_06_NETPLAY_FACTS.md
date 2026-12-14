@@ -406,11 +406,52 @@ the observed remote reset/init/bind sequence and uses `FUN_140a14b50(chr, true)`
 restoration. Calls validate mapped entry bytes and EnemyIns/NetAI vtables first; the enclosing
 runtime's executable fingerprint gate remains required. Native owner setter `FUN_1407e3dd0`
 stores the character at manipulator `+0x300` (not `+0x10`); diagnostics corrected accordingly.
-The change is statically grounded but awaits a bounded live canary. SEH contains native faults;
-it does not contain a native deadlock or prove that the handover resolves the observed freeze.
+Further Ghidra inspection (`netai-freeze-audit`, `world-netai-aggro`, `netai-deep-audit`) established:
+- `FUN_140a19b10` checks bit 15 (`0x8000`) of the `u16` ownership word at `*(bucket + 0x18) + (net_id & 0x7FF) * 2` (`0` = local, `1` = remote); `FUN_140a14b50` checks `vtable[0x578](chr) == 0` before handing over. `handover_enemy` now enforces both.
+- `FUN_1407ea5c0` and `FUN_1407eb2a0` enforce finite 6-float position/rotation records, `action[0x140] <= 16`, `action[0x141] <= 32`, and `action[0x148] <= 2`; `is_valid_netai_record` validates these bounds before sending or applying `0x85` records.
+- `FUN_140a4ce60` iterates `WorldChrMan + 0x40` (`PlayerSet`, including slot 1 remote avatar) to encode target net IDs in the AI action record (`+0x148 = 1`, `+0x14C = u16 net_id`).
+- `FUN_140a1b9f0` acquires `store + 0x69b0` and appends to the list at `store + 0x6990` when publishing movement records.
+The change is statically grounded and unit-tested, awaiting a bounded live canary.
+
+**Event flags & world sync (`SprjEventFlagMan`, Static).** Global pointer `*(base + 0x3D55FE8)`,
+ready byte at `+0x228`, category table at `+0x218` (stride `0x18`), per-slot stride `0xA8`, page
+stride `0x10`. `FUN_1406c63f0` decodes decimal flag IDs as `category = (id / 10000000) % 10`,
+`map = (id / 100000) % 100`, `block = (id / 10000) % 10`, `page = (id / 1000) % 10`,
+`bit = id % 1000`. Getter `FUN_1406c3e60` (RVA `0x6C3E60`). Native setter `FUN_1406c4520`
+(RVA `0x6C4520`, 19-byte prologue `40 55 41 54 41 55 41 56 48 83 EC 58 80 B9 28 02 00 00 00`):
+`(mgr, flag_id, value, mode)` notifies EMEVD watchers (`FUN_1406a7c60` / `FUN_14065da70`) when
+`*(mgr + 0x2A8) != 0` and `mode == 0`, then updates the bit. `sekiro_1_06_world_sync.cpp` uses
+this setter strictly for local-catalogue-derived, monotonic `0 -> 1`, current-area flags.
 
 **Input.** `sekiro.exe` imports `ClipCursor`, `SetCursorPos`, `GetCursorPos`, `ShowCursor`; the
 camera recentres the cursor every frame.
+
+**Native Sculptor's Idol Warp (`WarpNextStage_Bonfire`, Static).** Verified from `sekiro_1_06.gpr`
+on `sekiro.exe` 1.6.0.0 (`SHA-256 23E174F0...ECECDF90`):
+- `FUN_14068e870` (`WarpNextStage_Bonfire`, RVA `0x68E870`, 16-byte prologue
+  `40 57 48 83 EC 40 48 C7 44 24 20 FE FF FF FF 48`): `void(uintptr_t unused, int32_t entity_id, uint32_t param_row_id)`.
+  When `entity_id == 0`, calls `FUN_1410cc2b0(&row_ptr, param_row_id)` (RVA `0x10CC2B0`, same
+  16-byte prologue) to look up `BonfireWarpParam` (table `0x86` in `SoloParamRepositoryImp`
+  `*(base + 0x3D978B0)`, slot `*(repo + 0x78 + 0x86 * 0x48)` per `FUN_1410ce0e0`), reads
+  decimal `mapId` at `row_ptr + 0x4` and `bonfireEntityId` at `row_ptr + 0x8`, writes target
+  map (`GameMan + 0x14`) and bonfire (`GameMan + 0x20`) on `*(base + 0x3D5C0D0)`, and tail-calls
+  `FUN_1406d7070` (`WarpNextStageKick`, RVA `0x6D7070`, requires `*(base + 0x3D5AAC0) != 0`).
+- Direct `GameMan` (`*(base + 0x3D5C0D0)`) warp fields and setters:
+  - `+0x14` `next_map_id` (`FUN_140832be0`, RVA `0x832BE0`), `+0x1C` `spawn_entity_id` (`FUN_140832bb0`, RVA `0x832BB0`),
+    `+0x20` `warp_bonfire_id` (`FUN_140832bc0`, RVA `0x832BC0`), `+0xB4C` `last_bonfire_id`,
+    `+0xB50` `override_bonfire_id` (`FUN_140832790`, RVA `0x832790`).
+  - `sekiro_1_06_idol_warp.cpp` observes these fields on Host (`0x8C`) and executes the guarded setter + kick sequence on Client.
+
+**Native Loot & Quest Item Awards (`MapItemMan::AwardItemLot` & `ItemLotParam`, Static).** Verified from `sekiro_1_06.gpr` on `sekiro.exe` 1.6.0.0 (`SHA-256 23E174F0...ECECDF90`):
+- `MapItemMan*` singleton global: `*(base + 0x3D6CDC0)`.
+- `MapItemMan::AwardItemLot` (`FUN_140918810`, RVA `0x918810`, 16-byte prologue `48 8B C4 55 56 57 41 54 41 55 41 56 41 57 48 8D`):
+  `void(uintptr_t map_item_man, uint32_t item_lot_id, uint8_t mode=0)`. Natively applies NG+ lot scaling, grants items into inventory, triggers pickup UI popup, and sets `getItemFlagId`.
+- `ItemLotParam`: table index `0x13` in `SoloParamRepositoryImp` (`*(base + 0x3D978B0)`), row lookup `FUN_1410c2880` (RVA `0x10C2880`, 16-byte prologue `40 57 48 83 EC 40 48 C7 44 24 20 FE FF FF FF 48`), `i32 getItemFlagId` at `row_ptr + 0x80` (verified from `FUN_1410c2290`).
+
+**Native Player Projectiles (`SprjBulletManager` & `CreateBullet`, Static).** Verified from `sekiro_1_06.gpr` on `sekiro.exe` 1.6.0.0 (`SHA-256 23E174F0...ECECDF90`):
+- `SprjBulletManager*` live singleton global: `*(base + 0x3D84F70)` (distinct from RTTI descriptor at `0x3D84F80`).
+- Active `SprjBulletEmitter` intrusive linked list head at `*(mgr + 0x28)`, next pointer at `emitter + 0x858`, unique `u32` emitter ID at `+0x00`, active `u8` at `+0x198`, embedded `BulletCreateParam` at `+0x1A0` (`+0x00` field0, `+0x04` `bullet_param_id`, `+0x08` `dummy_poly_id`, `+0x0C` `owner_entity_id`, `+0x14` `target_entity_id`, `+0x18` field6, `+0x1C` field7, `+0x1B0` field6c, `+0x610..+0x66F` 96-byte 24-float launch/aim transform).
+- Native spawn: `FUN_1407d2c40` (RVA `0x7D2C40`, 16-byte prologue `48 89 5C 24 08 57 48 83 EC 20 48 C7 01 FF FF FF`) initializes a `0xB8`-byte request struct, then `FUN_140b1ad20` (RVA `0xB1AD20`, 16-byte prologue `40 55 56 57 41 56 41 57 48 8D AC 24 F0 F7 FF FF`) spawns the real `BulletIns` (`uint32_t*(mgr, &out_handle, req)`). Setting `req + 0x00 = avatar_entity_id` resolves the remote avatar via `FUN_14080cff0` so it inherits the avatar's exact team (`2` in Co-op, `6` in PvP).
 
 ## 5. Retail build removes parts of the netplay stack
 

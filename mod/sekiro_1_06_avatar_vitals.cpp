@@ -1,17 +1,13 @@
 #include "sekiro_1_06_avatar_vitals.hpp"
 
-#include "sekiro_1_06_state_hp.hpp"
+#include "vital_scale.hpp"
 #include "sekiro_1_06_state_relay.hpp"
 
-#define WIN32_LEAN_AND_MEAN
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
+#include "game_memory.hpp"
 
 #include <array>
-#include <atomic>
 #include <cstring>
+#include <mutex>
 
 namespace sekiro106::avatar_vitals {
 namespace {
@@ -55,31 +51,14 @@ struct Vitals {
 };
 static_assert(sizeof(Vitals) == 16);
 
-std::atomic<bool> g_have_local{false};
-std::atomic<bool> g_have_remote{false};
-std::atomic<int> g_scale_stage{0};
-std::atomic<unsigned> g_scaled_count{0};
-std::array<std::atomic<std::int32_t>, 4> g_local{};
-std::array<std::atomic<std::int32_t>, 4> g_remote{};
+std::mutex g_vitals_mutex;
+VitalsSnapshot g_local{};
+VitalsSnapshot g_remote{};
+unsigned long long g_remote_ms = 0;
+constexpr unsigned long long kFreshMs = 3 * kResendIntervalMs;
 Vitals g_last_sent;
 unsigned long long g_next_send_ms = 0;
 
-template <typename T>
-bool read_value(std::uintptr_t address, T& out) noexcept {
-    SIZE_T read = 0;
-    return address != 0 &&
-           ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(address), &out,
-                             sizeof(T), &read) != 0 &&
-           read == sizeof(T);
-}
-
-template <typename T>
-bool write_value(std::uintptr_t address, const T& value) noexcept {
-    SIZE_T written = 0;
-    return WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<LPVOID>(address), &value,
-                              sizeof(T), &written) != 0 &&
-           written == sizeof(T);
-}
 
 std::uintptr_t data_module(std::uintptr_t chr, std::uintptr_t base) noexcept {
     std::uintptr_t vtable = 0, modules = 0, data = 0;
@@ -132,100 +111,80 @@ void keep_tag_shown(std::uintptr_t base, std::uintptr_t avatar, std::uintptr_t a
 
 }  // namespace
 
+std::uintptr_t sample_local() noexcept {
+    const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+    std::uintptr_t world = 0, local = 0;
+    VitalsSnapshot snapshot{};
+    if (base && read_value(base + kWorldChrManGlobalRva, world) && world &&
+        read_value(world + kLocalPlayerOffset, local) && local) {
+        const auto data = data_module(local, base);
+        std::array<std::int32_t, 2> hp{}, posture{};
+        if (data && read_value(data + kHpOffset, hp) && hp[1] > 0 &&
+            read_value(data + kPostureOffset, posture)) {
+            snapshot = {hp[0], hp[1], posture[0], posture[1], true};
+        }
+    }
+    std::lock_guard lock(g_vitals_mutex);
+    g_local = snapshot;
+    return snapshot.valid ? local : 0;
+}
+
 void tick() noexcept {
+    const auto snapshot = local_vitals();
+    if (!snapshot.valid) return;
+    const Vitals vitals{snapshot.hp, snapshot.max_hp, snapshot.posture, snapshot.max_posture};
+    const auto now = GetTickCount64();
+    if (vitals != g_last_sent || now >= g_next_send_ms) {
+        state_relay::StatePacket packet;
+        packet.type = kMessageType;
+        packet.size = sizeof(Vitals);
+        std::memcpy(packet.bytes.data(), &vitals, sizeof(Vitals));
+        state_relay::push_outbound(packet);
+        g_last_sent = vitals;
+        g_next_send_ms = now + (snapshot.is_downed() ? 100 : kResendIntervalMs);
+    }
     const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
-    std::uintptr_t world = 0, local = 0, slots = 0, avatar = 0;
-    if (!read_value(base + kWorldChrManGlobalRva, world) || world == 0 ||
-        !read_value(world + kLocalPlayerOffset, local) || local == 0) {
+    std::uintptr_t world = 0, slots = 0, avatar = 0, avatar_data = 0;
+    std::int32_t max_hp = 0;
+    if (base && read_value(base + kWorldChrManGlobalRva, world) && world &&
+        read_value(world + kPlayerSlotArrayOffset, slots) && slots &&
+        read_value(slots + kAvatarSlot * kPlayerSlotStride, avatar) && avatar) {
+        avatar_data = data_module(avatar, base);
+    }
+    if (!avatar_data || !read_value(avatar_data + kHpOffset + 4, max_hp)) {
+        state_relay::set_avatar_max_hp(0);
         return;
     }
-
-    const std::uintptr_t local_data = data_module(local, base);
-    Vitals local_vitals;
-    if (local_data != 0 && read_value(local_data + kHpOffset, local_vitals.hp) &&
-        read_value(local_data + kHpOffset + 4, local_vitals.max_hp) &&
-        read_value(local_data + kPostureOffset, local_vitals.posture) &&
-        read_value(local_data + kPostureOffset + 4, local_vitals.max_posture)) {
-        if (local_vitals.max_hp > 0) {
-            g_local[0].store(local_vitals.hp);
-            g_local[1].store(local_vitals.max_hp);
-            g_local[2].store(local_vitals.posture);
-            g_local[3].store(local_vitals.max_posture);
-            g_have_local.store(true);
-        }
-        const unsigned long long now = GetTickCount64();
-        if (!(local_vitals == g_last_sent) || now >= g_next_send_ms) {
-            state_relay::StatePacket packet;
-            packet.type = kMessageType;
-            packet.size = sizeof(Vitals);
-            std::memcpy(packet.bytes.data(), &local_vitals, sizeof(Vitals));
-            state_relay::push_outbound(packet);
-            g_last_sent = local_vitals;
-            g_next_send_ms = now + kResendIntervalMs;
-        }
-    }
-
-    if (!g_have_remote.load() || !read_value(world + kPlayerSlotArrayOffset, slots) || slots == 0 ||
-        !read_value(slots + kAvatarSlot * kPlayerSlotStride, avatar) || avatar == 0) {
-        return;
-    }
-    const std::uintptr_t avatar_data = data_module(avatar, base);
-    if (avatar_data == 0) return;
+    state_relay::set_avatar_max_hp(max_hp);
+    const auto remote = peer_vitals();
+    if (!remote.valid || !state_relay::stats().remote_attached) return;
     keep_tag_shown(base, avatar, avatar_data);
-    // HP arrives with the engine's own state message (scale_state_hp); posture does not. The
-    // avatar's max posture comes from its own stats, so the peer's ratio is kept.
-    const auto scaled = [](std::int32_t value, std::int32_t peer_max, std::int32_t own_max) {
-        if (peer_max <= 0 || own_max <= 0) return 0;
-        return static_cast<std::int32_t>(static_cast<std::int64_t>(value) * own_max / peer_max);
-    };
+    // Posture is absent from type 1. Only mirror it on avatars with a native bar.
     std::int32_t max_posture = 0;
-    if (read_value(avatar_data + kPostureOffset + 4, max_posture) && max_posture > 0) {
+    if (remote.max_posture > 0 && read_value(avatar_data + kPostureOffset + 4, max_posture) &&
+        max_posture > 0) {
         write_value(avatar_data + kPostureOffset,
-                    scaled(g_remote[2].load(), g_remote[3].load(), max_posture));
+                    scale_vital(remote.posture, remote.max_posture, max_posture));
     }
 }
 
-void scale_state_hp(std::uint8_t* payload, std::size_t size) noexcept {
-    g_scale_stage.store(1);
-    if (payload == nullptr || size == 0) return;
-    g_scale_stage.store(2);
-    const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
-    std::uintptr_t world = 0, slots = 0, avatar = 0;
-    std::int32_t own_max = 0;
-    if (!read_value(base + kWorldChrManGlobalRva, world) ||
-        !read_value(world + kPlayerSlotArrayOffset, slots) ||
-        !read_value(slots + kAvatarSlot * kPlayerSlotStride, avatar)) {
-        return;
-    }
-    g_scale_stage.store(3);
-    const std::uintptr_t avatar_data = data_module(avatar, base);
-    if (avatar_data == 0 || !read_value(avatar_data + kHpOffset + 4, own_max) || own_max <= 0 ||
-        own_max > 0xFFFF) {
-        return;
-    }
-    g_scale_stage.store(4);
-    if (!normalize_state_hp({payload, size}, static_cast<std::uint16_t>(own_max))) return;
-    g_scale_stage.store(5);
-    g_scaled_count.fetch_add(1);
-}
-
-int scale_stage() noexcept { return g_scale_stage.load(); }
-unsigned scaled_count() noexcept { return g_scaled_count.load(); }
 
 VitalsSnapshot local_vitals() noexcept {
-    if (!g_have_local.load()) return {};
-    return {g_local[0].load(), g_local[1].load(), g_local[2].load(), g_local[3].load(), true};
+    std::lock_guard lock(g_vitals_mutex);
+    return g_local;
 }
 
 VitalsSnapshot peer_vitals() noexcept {
-    if (!g_have_remote.load()) return {};
-    return {g_remote[0].load(), g_remote[1].load(), g_remote[2].load(), g_remote[3].load(), true};
+    std::lock_guard lock(g_vitals_mutex);
+    return GetTickCount64() - g_remote_ms <= kFreshMs ? g_remote : VitalsSnapshot{};
 }
 
 void reset_remote() noexcept {
-    g_have_remote.store(false);
-    for (auto& value : g_remote) value.store(0);
+    std::lock_guard lock(g_vitals_mutex);
+    g_remote = {};
 }
+
+void resend() noexcept { g_next_send_ms = 0; }
 
 void receive(const std::uint8_t* data, std::size_t size) noexcept {
     if (data == nullptr || size != sizeof(Vitals)) return;
@@ -235,11 +194,9 @@ void receive(const std::uint8_t* data, std::size_t size) noexcept {
         vitals.max_posture < 0 || vitals.posture > vitals.max_posture) {
         return;
     }
-    g_remote[0].store(vitals.hp);
-    g_remote[1].store(vitals.max_hp);
-    g_remote[2].store(vitals.posture);
-    g_remote[3].store(vitals.max_posture);
-    g_have_remote.store(true);
+    std::lock_guard lock(g_vitals_mutex);
+    g_remote = {vitals.hp, vitals.max_hp, vitals.posture, vitals.max_posture, true};
+    g_remote_ms = GetTickCount64();
 }
 
 }  // namespace sekiro106::avatar_vitals

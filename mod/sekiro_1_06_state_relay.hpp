@@ -32,6 +32,7 @@ constexpr bool is_relayed_type(std::uint32_t type) noexcept {
     return type == kStateMessageType || type == kBehaviorMessageType;
 }
 inline constexpr std::size_t kMaxStatePacketSize = 0x400;  // receive buffer the engine offers
+inline constexpr std::uint64_t kPacketLifetimeMs = 650;
 
 struct StatePacket {
     std::uint32_t type = kStateMessageType;
@@ -43,8 +44,10 @@ struct Stats {
     std::uint64_t tapped = 0;          // relayed messages captured from the local player
     std::uint64_t fed = 0;             // relayed messages handed to the remote player
     std::uint64_t receive_calls = 0;   // remote receive calls (all types)
-    std::uint64_t dropped = 0;         // inbound packets dropped because the queue was full
+    std::uint64_t dropped = 0;         // queue overflow, malformed or expired packets
     std::uint64_t hits_captured = 0;   // hit reports the engine addressed to the remote player
+    std::uint64_t hp_scaled = 0;
+    std::uint16_t avatar_max_hp = 0;
     bool local_attached = false;
     bool remote_attached = false;
 };
@@ -56,6 +59,10 @@ bool attach_remote(std::uintptr_t remote_player) noexcept;
 
 // Game thread. Re-attach the tap when the engine has recreated the local player (death, load).
 void maintain(std::uintptr_t local_player) noexcept;
+
+// Game thread: the receiver uses the current avatar's HP capacity, even for
+// packets buffered before it existed. Zero means no verified capacity.
+void set_avatar_max_hp(std::int32_t maximum) noexcept;
 
 // Game thread. The remote player is gone (the engine destroyed it): forget its session without
 // touching it, so a new avatar can be attached.
@@ -76,8 +83,6 @@ void push_outbound(const StatePacket& packet) noexcept;
 void push_inbound(const StatePacket& packet) noexcept;
 
 [[nodiscard]] Stats stats() noexcept;
-// Any thread. True while state messages from the peer are queued for the remote player.
-[[nodiscard]] bool has_inbound_state() noexcept;
 // Any thread. World position (x, y, z) carried by the newest queued state message from the peer.
 bool latest_inbound_position(float (&position)[3]) noexcept;
 // Number of remote receive calls per message type (index < kTypeCount).

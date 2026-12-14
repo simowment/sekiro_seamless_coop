@@ -416,8 +416,9 @@ void test_native_state_rejection() {
     CHECK(!coop::decode_packet(zero_length));
 
     auto oversized_length = original;
-    oversized_length[length_offset] = std::byte{0x04};
-    oversized_length[length_offset + 1] = std::byte{0x01};
+    constexpr auto oversized = coop::kMaxNativeStateSize + 1;
+    oversized_length[length_offset] = static_cast<std::byte>(oversized >> 8);
+    oversized_length[length_offset + 1] = static_cast<std::byte>(oversized & 0xFF);
     CHECK(!coop::decode_packet(oversized_length));
 
     auto shorter_declared_length = original;

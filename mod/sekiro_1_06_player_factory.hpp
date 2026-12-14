@@ -39,6 +39,7 @@ void set_remote_avatar_shown(bool shown) noexcept;
 
 // Any thread: the peer's equipment record; applied to the avatar on the game thread.
 void receive_appearance(const std::uint8_t* data, std::size_t size) noexcept;
+void reset_appearance() noexcept;
 
 // Any thread. Writes sekiro_coop_diag_<pid>.json on the game thread within 500 ms.
 void request_diagnostics() noexcept;

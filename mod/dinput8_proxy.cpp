@@ -16,6 +16,7 @@
 #include <cstddef>    // std::ptrdiff_t, std::size_t
 #include <cstdint>    // std::uint32_t
 #include <cstring>    // std::memcpy, std::memset
+#include <cwchar>     // std::wcslen
 #include <iterator>   // std::size
 #include <optional>   // std::optional, std::nullopt
 
@@ -280,6 +281,41 @@ BOOL CALLBACK load_runtime_impl(PINIT_ONCE, PVOID, PVOID*) noexcept {
         std::memcpy(ini_path + dir_len, kIniName, sizeof(kIniName));
     } else {
         ini_path[0] = L'\0';   // too long — GetPrivateProfileStringW will use defaults
+    }
+
+    // ------------------------------------------------------------------
+    // Apply any staged auto-update files (*.pending) BEFORE loading the
+    // sibling runtime DLL so updated binaries take effect cleanly.
+    // ------------------------------------------------------------------
+    {
+        auto build_sibling = [&](const WCHAR* suffix, WCHAR (&out)[MAX_PATH]) -> bool {
+            std::size_t const slen = std::wcslen(suffix) + 1;
+            if (static_cast<std::size_t>(dir_len) + slen > MAX_PATH) return false;
+            std::memcpy(out, proxy_path, static_cast<std::size_t>(dir_len) * sizeof(WCHAR));
+            std::memcpy(out + dir_len, suffix, slen * sizeof(WCHAR));
+            return true;
+        };
+        WCHAR old_proxy[MAX_PATH]{};
+        if (build_sibling(L"dinput8.dll.old", old_proxy)) {
+            DeleteFileW(old_proxy);
+        }
+        auto swap_pending = [&](const WCHAR* live_name, const WCHAR* pending_name,
+                                bool is_self) {
+            WCHAR live_p[MAX_PATH]{}, pend_p[MAX_PATH]{};
+            if (!build_sibling(live_name, live_p) || !build_sibling(pending_name, pend_p)) return;
+            if (GetFileAttributesW(pend_p) == INVALID_FILE_ATTRIBUTES) return;
+            if (is_self) {
+                if (old_proxy[0] == L'\0') return;
+                if (!MoveFileExW(live_p, old_proxy, MOVEFILE_REPLACE_EXISTING)) return;
+            }
+            if (MoveFileExW(pend_p, live_p, MOVEFILE_REPLACE_EXISTING)) {
+                OutputDebugStringW(L"[sekiro_coop] dinput8 proxy: applied staged update");
+            }
+        };
+        swap_pending(L"sekiro_coop_prototype.dll", L"sekiro_coop_prototype.dll.pending", false);
+        swap_pending(L"sekiro_coop_supported_builds.txt",
+                     L"sekiro_coop_supported_builds.txt.pending", false);
+        swap_pending(L"dinput8.dll", L"dinput8.dll.pending", true);
     }
 
     // ------------------------------------------------------------------

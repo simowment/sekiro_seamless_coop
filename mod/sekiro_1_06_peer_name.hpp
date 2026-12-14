@@ -24,6 +24,7 @@ inline constexpr std::uint8_t kMessageType = 0x86;
 std::string local_name();
 void set_local_name(const std::string& name);
 std::string peer_name();
+void reset_session() noexcept;
 
 // Game thread, every frame: resolve the Steam name once, send ours, publish the peer's.
 void tick() noexcept;

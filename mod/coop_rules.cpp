@@ -75,6 +75,7 @@ std::string format_rules_summary(const CoopSettings& s) {
     if (s.mode == GameMode::pvp) {
         std::string summary = "PvP: Friendly fire ON | Lock-on & duel damage active | Partner warp OFF";
         if (s.enemy_sync) summary += " | Shared enemies ON";
+        if (s.projectile_sync) summary += " | Projectiles ON";
         return summary;
     }
     std::string summary = "Co-op: Friendly fire OFF";
@@ -90,6 +91,10 @@ std::string format_rules_summary(const CoopSettings& s) {
         summary += " | Shared enemies OFF";
     }
     summary += s.allow_partner_warp ? " | Partner warp ON" : " | Partner warp OFF";
+    summary += s.world_flag_sync ? " | World sync ON" : " | World sync OFF";
+    summary += s.item_share ? " | Shared loot ON" : " | Shared loot OFF";
+    summary += s.follow_host_warp ? " | Auto-follow Idol ON" : " | Manual Idol follow";
+    summary += s.projectile_sync ? " | Projectiles ON" : " | Projectiles OFF";
     return summary;
 }
 
@@ -101,25 +106,28 @@ void encode_wire_settings(const CoopSettings& raw,
     out[2] = static_cast<std::uint8_t>(s.enemy_ai_sync ? 1U : 0U);
     out[3] = static_cast<std::uint8_t>(s.enemy_position_sync ? 1U : 0U);
     out[4] = static_cast<std::uint8_t>(s.allow_partner_warp ? 1U : 0U);
+    out[5] = static_cast<std::uint8_t>(s.world_flag_sync ? 1U : 0U);
+    out[6] = static_cast<std::uint8_t>(s.item_share ? 1U : 0U);
+    out[7] = static_cast<std::uint8_t>(s.follow_host_warp ? 1U : 0U);
+    out[8] = static_cast<std::uint8_t>(s.projectile_sync ? 1U : 0U);
 }
 
 bool decode_wire_settings(const std::uint8_t* data, std::size_t size,
                           CoopSettings& out) noexcept {
     if (data == nullptr) return false;
-    if (size != kLegacyWireSettingsSize && size != kWireSettingsSize) return false;
-    if (data[0] > 1U) return false;
+    if (size != kWireSettingsSize) return false;
+    for (std::size_t i = 0; i < size; ++i) if (data[i] > 1U) return false;
 
     CoopSettings parsed{};
     parsed.mode = (data[0] == 1U) ? GameMode::pvp : GameMode::coop;
     parsed.enemy_sync = (data[1] != 0U);
     parsed.enemy_ai_sync = (data[2] != 0U);
-    if (size == kWireSettingsSize) {
-        parsed.enemy_position_sync = (data[3] != 0U);
-        parsed.allow_partner_warp = (data[4] != 0U);
-    } else {
-        parsed.enemy_position_sync = parsed.enemy_sync && !parsed.enemy_ai_sync;
-        parsed.allow_partner_warp = (parsed.mode == GameMode::coop);
-    }
+    parsed.enemy_position_sync = (data[3] != 0U);
+    parsed.allow_partner_warp = (data[4] != 0U);
+    parsed.world_flag_sync = (data[5] != 0U);
+    parsed.item_share = (data[6] != 0U);
+    parsed.follow_host_warp = (data[7] != 0U);
+    parsed.projectile_sync = (data[8] != 0U);
     out = sanitize_settings(parsed);
     return true;
 }
@@ -137,6 +145,10 @@ CoopSettings load_from_ini(const wchar_t* ini_path) noexcept {
     s.enemy_position_sync = read_ini_bool(ini_path, L"enemy_position_sync", s.enemy_position_sync);
     s.enemy_ai_sync = read_ini_bool(ini_path, L"enemy_ai_sync", s.enemy_ai_sync);
     s.allow_partner_warp = read_ini_bool(ini_path, L"allow_partner_warp", s.allow_partner_warp);
+    s.world_flag_sync = read_ini_bool(ini_path, L"world_flag_sync", s.world_flag_sync);
+    s.item_share = read_ini_bool(ini_path, L"item_share", s.item_share);
+    s.follow_host_warp = read_ini_bool(ini_path, L"follow_host_warp", s.follow_host_warp);
+    s.projectile_sync = read_ini_bool(ini_path, L"projectile_sync", s.projectile_sync);
     return sanitize_settings(s);
 }
 
@@ -156,6 +168,14 @@ bool save_to_ini(const wchar_t* ini_path, const CoopSettings& raw,
                                           bool_str(s.enemy_ai_sync), ini_path) != 0;
     ok = ok && WritePrivateProfileStringW(L"gameplay", L"allow_partner_warp",
                                           bool_str(s.allow_partner_warp), ini_path) != 0;
+    ok = ok && WritePrivateProfileStringW(L"gameplay", L"world_flag_sync",
+                                          bool_str(s.world_flag_sync), ini_path) != 0;
+    ok = ok && WritePrivateProfileStringW(L"gameplay", L"item_share",
+                                          bool_str(s.item_share), ini_path) != 0;
+    ok = ok && WritePrivateProfileStringW(L"gameplay", L"follow_host_warp",
+                                          bool_str(s.follow_host_warp), ini_path) != 0;
+    ok = ok && WritePrivateProfileStringW(L"gameplay", L"projectile_sync",
+                                          bool_str(s.projectile_sync), ini_path) != 0;
 
     if (ok && is_valid_ini_ascii_name(display_name)) {
         wchar_t wide_name[34] = {};

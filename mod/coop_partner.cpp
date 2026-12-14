@@ -30,6 +30,7 @@ constexpr std::uintptr_t kModulesOffset = 0x1FF8;
 constexpr std::uintptr_t kPhysicsModuleOffset = 0x68;
 constexpr std::uintptr_t kPhysicsYawOffset = 0x74;
 constexpr std::uintptr_t kPhysicsPositionOffset = 0x80;
+constexpr std::uintptr_t kTransformCommitFlagOffset = 0x1AF5;
 constexpr std::array<std::uint8_t, 16> kSetTransformPrologue = {
     0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C,
     0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57};
@@ -48,9 +49,9 @@ std::atomic<std::uint8_t> g_ping_requested{0};
 unsigned long long g_warp_cooldown_until_ms = 0;
 
 // Game-thread change tracking for automatic Co-op event notifications:
-bool g_last_connected = false;
 bool g_last_peer_downed = false;
 bool g_have_last_peer_downed = false;
+bool g_peer_had_posture = false;
 GameMode g_last_mode = GameMode::coop;
 bool g_have_last_mode = false;
 
@@ -155,9 +156,9 @@ void receive_ping(const std::uint8_t* data, std::size_t size) noexcept {
     post_event(text);
 }
 
-void tick() noexcept {
+void tick(bool active, bool can_regroup) noexcept {
     const unsigned long long now = GetTickCount64();
-    const bool connected = g_connected.load();
+    const bool connected = active && g_connected.load();
     const auto rules = coop_rules::current();
 
     // Detect gameplay mode switches and emit a clear notification.
@@ -170,7 +171,7 @@ void tick() noexcept {
     }
 
     if (!connected) {
-        g_last_connected = false;
+        g_peer_had_posture = false;
         g_have_last_peer_downed = false;
         g_warp_requested.store(false);
         g_ping_requested.store(0);
@@ -179,12 +180,15 @@ void tick() noexcept {
         g_hud.warp_block = WarpBlockReason::not_connected;
         return;
     }
-    g_last_connected = true;
 
     const auto local_v = avatar_vitals::local_vitals();
     const auto peer_v = avatar_vitals::peer_vitals();
     if (peer_v.valid) {
         const bool downed = peer_v.is_downed();
+        if (g_peer_had_posture && !downed && peer_v.max_posture > 0 && !peer_v.posture) {
+            post_event(partner_display_name() + ": posture depleted");
+        }
+        g_peer_had_posture = !downed && peer_v.posture > 0;
         if (!g_have_last_peer_downed) {
             g_have_last_peer_downed = true;
             g_last_peer_downed = downed;
@@ -193,6 +197,8 @@ void tick() noexcept {
             post_event(downed ? (partner_display_name() + " is down!")
                               : (partner_display_name() + " is back in the fight!"));
         }
+    } else {
+        g_peer_had_posture = false;
     }
 
     std::uintptr_t local_player = 0;
@@ -218,11 +224,13 @@ void tick() noexcept {
         bearing = compute_partner_bearing(local_xyz, local_yaw, peer_xyz);
     }
 
-    const bool local_alive = !local_v.valid || local_v.is_alive();
-    const bool peer_alive = !peer_v.valid || peer_v.is_alive();
-    const WarpBlockReason warp_block = evaluate_warp_eligibility(
+    const bool local_alive = local_v.is_alive();
+    const bool peer_alive = peer_v.is_alive();
+    WarpBlockReason warp_block = evaluate_warp_eligibility(
         rules, connected, bearing.valid, bearing.distance_m, local_alive, peer_alive, now,
         g_warp_cooldown_until_ms);
+    if (warp_block == WarpBlockReason::none && !can_regroup)
+        warp_block = WarpBlockReason::world_unavailable;
 
     // Handle requested Co-op ping (0x88).
     if (const std::uint8_t raw_ping = g_ping_requested.exchange(0);
@@ -253,6 +261,11 @@ void tick() noexcept {
                 alignas(16) const float pos4[4] = {dest_xyz[0], dest_xyz[1], dest_xyz[2], 1.0f};
                 alignas(16) const float rot4[4] = {0.0f, peer_yaw, 0.0f, 1.0f};
                 if (call_set_transform_guarded(base + kSetTransformRva, local_player, pos4, rot4)) {
+                    const std::uint16_t commit = 1;
+                    SIZE_T written = 0;
+                    WriteProcessMemory(GetCurrentProcess(),
+                                       reinterpret_cast<LPVOID>(local_player + kTransformCommitFlagOffset),
+                                       &commit, sizeof(commit), &written);
                     g_warp_cooldown_until_ms = now + kWarpCooldownMs;
                     post_event("Warped to " + partner_display_name() + "!");
                 } else {

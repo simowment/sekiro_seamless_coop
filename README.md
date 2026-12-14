@@ -1,15 +1,26 @@
 # Sekiro Seamless Co-op
 
-Work-in-progress two-player co-op / PvP mod for Sekiro: Shadows Die Twice 1.6.0.0 (Steam,
-Windows x64), in the spirit of Elden Ring Seamless Co-op.
+Two-player **Seamless Co-op & PvP** mod for **Sekiro: Shadows Die Twice 1.6.0.0** (Steam, Windows x64),
+built with **zero inline code patching** (private vtable copies, IAT hooks, and SEH-guarded native game-thread calls only).
 
-**Works today:** two-player **Co-op mode** (default: friendly fire off, shared host-authoritative
-enemies with idempotent damage reconciliation and smooth pose sync, live Partner HUD with
-HP/posture/distance/compass, safe **Warp to Partner** regrouping, quick callout pings, INI
-settings persistence) plus runtime **PvP mode** switch, real in-game partner avatar with exact
-position/animations/name/HP bar, and ImGui overlay (`Insert` menu, `F9` HUD). **In progress:**
-live verification of the updated enemy sync & partner warp, boss/world state sync, and Steam
-password lobbies. Status and todo: [`docs/PLAN.md`](docs/PLAN.md).
+## Features
+
+- **Co-op Mode (default) & Live PvP Switch**: Friendly fire OFF in Co-op, ON with full native lock-on & parry/deflect combat in PvP, switchable at runtime from the `[Insert]` menu (`0x81`).
+- **Host-Authoritative Shared Enemies & Bosses**: Idempotent HP/posture/kill reconciliation (`0x83`/`0x84`), drift-gated smooth position & facing sync (`0x87`), Boss Co-op HUD banner (`[BOSS SYNCED]`), and cutscene pause barrier.
+- **Native Loot & Quest Item Sharing (`0x8B`)**: Real-time `ItemLotParam` sharing via `MapItemMan::AwardItemLot` (`0x918810`)—works across areas and queues awards during loading screens/cutscenes with zero duplicates.
+- **Follow-Host Sculptor's Idol Fast Travel (`0x8C`)**: Automatically follows the host when traveling between Sculptor's Idols (`follow_host_warp=true`), or press **`[F8]`** / menu button to follow on demand.
+- **Native Player Projectile Sync (`0x8D`)**: Replicates shurikens & prosthetic projectiles via native `SprjBulletManager` / `CreateBullet` (`0xB1AD20`) with full damage, guard, and deflect support.
+- **Hideable FromSoftware-Style Top-Left HUD (`[F9]`)**: Borderless Sekiro-styled top-left partner HP & posture frame (toggleable ON/OFF in `[Insert]` menu and completely hideable with `[F9]` or `show_hud=false`).
+- **Live Real Wolf Skin / White Phantom Toggle**: Switch your partner's visual look between **Real Wolf skin** (`chrType=0`) and **White Phantom glow** (`chrType=1`) live in-game without reloading.
+- **Built-in GitHub Releases Auto-Updater**: Checks `simowment/sekiro_seamless_coop` Releases asynchronously via Windows WinHTTP, verifies SHA-256 (`SHA256SUMS.txt`) and x64 PE headers, stages `.pending` updates without touching `sekiro_coop.ini`, and swaps them atomically on next launch.
+
+## Quick Install
+
+1. Download the latest `sekiro-seamless-coop-v*-windows-x64.zip` from [GitHub Releases](https://github.com/simowment/sekiro_seamless_coop/releases/latest).
+2. Extract the 4 files (`dinput8.dll`, `sekiro_coop_prototype.dll`, `sekiro_coop.ini`, `sekiro_coop_supported_builds.txt`) next to `sekiro.exe`.
+3. Launch Sekiro. Press **`Insert`** to open the Co-op menu, **`F9`** to show/hide the top-left HUD, **`F8`** to follow a host Idol warp manually.
+
+Full setup, Tailscale/LAN/Internet guide, and INI reference: [`docs/INSTALL.md`](docs/INSTALL.md).
 
 ## How it works
 

@@ -22,13 +22,19 @@ Injected code running inside `sekiro.exe` 1.6.0.0. Engine facts behind every off
 | `game_thread_mailbox.*` | queue of work for the game thread |
 | `iat_patch.*` | import-table patching of `sekiro.exe` (by name or ordinal) |
 | `coop_rules.*`, `game_mode.*` | canonical Co-op/PvP ruleset, host→client `0x81` settings wire codec, `sekiro_coop.ini` load/save |
-| `coop_partner.*` | partner HUD snapshot, 8-way relative compass, `0x88` callout pings, event toast feed, SEH-guarded regroup warp |
+| `coop_partner.*`, `coop_session_events.hpp` | partner HUD snapshot, 8-way relative compass, `0x88` callout pings, `0x8A` idol-rest/resurrection/death events, boss HUD banner, SEH-guarded regroup warp |
+| `world_state.hpp`, `world_milestones.hpp`, `world_sync_apply.hpp`, `sekiro_1_06_world_sync.*` | area/cutscene/flag sampling (`0x89`) + host→client current-area flag sync via guarded `SetEventFlag` (`0x6C4520`) |
+| `item_sync_model.hpp`, `sekiro_1_06_item_sync.*` | real-time Co-op loot & quest item sharing (`0x8B`, cross-area) via `ItemLotParam` (`0x13`) + guarded `MapItemMan::AwardItemLot` (`0x918810`) |
+| `idol_warp_model.hpp`, `sekiro_1_06_idol_warp.*` | host→client Sculptor's Idol travel sync (`0x8C`, cross-area) via `GameMan` (`0x3D5C0D0`) + guarded native warp calls; canonical debug warp primitive |
+| `bullet_sync_model.hpp`, `sekiro_1_06_bullet_sync.*` | native player projectile replication (`0x8D`) via `SprjBulletManager` (`0x3D84F70`) active emitters + guarded `CreateBullet` (`0xB1AD20`) owned by peer avatar |
+| `gameplay_link.*` | reliable NativeState framing, retransmission, area/life/cutscene reload barriers |
 | `enemy_sync_model.hpp`, `sekiro_1_06_enemy_sync.*` | host-authoritative enemy HP/posture/death ledger (idempotent `0x83`/`0x84`), drift-gated smooth pose sync (`0x87`), experimental AI relay (`0x85`) |
 | `sekiro_1_06_enemy_handover.*` | guarded native remote-AI initialization and controller binding (experimental C2) |
 | `mod_messages.*` | dispatch of mod messages ≥ 0x80 and type `0x14`; host settings broadcast (`0x81`) |
 | `game_overlay.*` | ImGui DX11 (`Present`/`ResizeBuffers` vtable), WndProc, Insert toggle, cursor hooks |
-| `sekiro_1_06_ui_overlay.*` | Co-op HUD (partner HP/posture/distance/direction, event toasts) and `[Insert]` menu |
-| `sekiro_1_06_lifecycle_hook.*` | `PeekMessageW` IAT hook, game-thread tick, F6/F7/F9 keybinds |
+| `sekiro_1_06_ui_overlay.*`, `ui_prefs.*` | hideable top-left FromSoftware-style partner HP/posture HUD (`F9`), live Real Wolf/Phantom skin toggle, and `[Insert]` menu |
+| `auto_update_model.hpp`, `auto_updater.*` | native WinHTTP + BCrypt SHA-256 GitHub Releases auto-updater staging `.pending` files for atomic `dinput8_proxy` swap on next launch |
+| `sekiro_1_06_lifecycle_hook.*` | `PeekMessageW` IAT hook, game-thread tick, F6/F7/F8/F9 keybinds |
 | `sekiro_1_06_local_player_reader.*` | guarded read-only local transform reader |
 | `sekiro_1_06_peer_position.*` | latest peer transform bridge for HUD and partner bearing |
 | `sekiro_1_06_player_factory*.{hpp,cpp}` | avatar create/place/draw/team/collision; appearance (`0x82`); trigger-file experiments and diagnostics dump |

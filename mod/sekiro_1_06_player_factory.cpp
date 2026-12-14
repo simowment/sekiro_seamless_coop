@@ -3,6 +3,7 @@
 #include "sekiro_1_06_player_factory_internal.hpp"
 #include "game_mode.hpp"
 #include "sekiro_1_06_state_relay.hpp"
+#include "ui_prefs.hpp"
 
 #include <array>
 #include <atomic>
@@ -38,6 +39,7 @@ constexpr std::uintptr_t kRegisterDrawRva = 0xA23790;     // PlayerIns vtable[0x
 constexpr std::uintptr_t kMakeKeyRva = 0x1BD8E70;         // FUN_141bd8e70: init an empty {ptr, lock} key holder
 constexpr std::uintptr_t kSerializeEquipRva = 0x7C2C50;   // FUN_1407c2c50: PlayerGameData -> type-0x0C record
 constexpr std::uintptr_t kApplyEquipRva = 0x7C4DD0;       // FUN_1407c4dd0: type-0x0C record -> PlayerGameData
+constexpr std::uintptr_t kSetGameDataChrTypeRva = 0x7C4220;  // FUN_1407c4220: sets PlayerGameData+0x8C & updates ChrAsm
 constexpr std::uintptr_t kPlayerInsVtableRva = 0x2A2B338;
 constexpr std::uintptr_t kPlayerDebugSessionVtableRva = 0x2B86048;
 constexpr std::uintptr_t kPlayerNetworkSessionVtableRva = 0x2B86150;
@@ -52,6 +54,7 @@ constexpr std::uintptr_t kSlabSlotStride = 0xA10;
 constexpr std::uintptr_t kSlabSlotCount = 5;
 constexpr std::uintptr_t kSlabSlotFlagsOffset = 0x20;    // in slab; pointer to one flag byte per slot
 constexpr std::uint8_t kSlabEquipmentChanged = 0x04;     // FUN_1407b8de0(slot, 1)
+constexpr std::uint8_t kSlabChrTypeChanged = 0x10;       // FUN_1407b8dc0(slot, 1): rebuilds phantom/skin shader
 constexpr std::uintptr_t kSessionContextMemberOffset = 0x3238;  // FUN_1408c50b0: global + 0x3238
 constexpr std::uintptr_t kEntityIdOffset = 0x08;          // in ChrIns
 constexpr std::uintptr_t kPlayerIdOffset = 0x70;          // in PlayerIns
@@ -138,6 +141,9 @@ constexpr Prologue kSerializeEquipPrologue = {0x40, 0x53, 0x55, 0x48, 0x83, 0xEC
 constexpr Prologue kApplyEquipPrologue = {0x40, 0x57, 0x41, 0x56, 0x48, 0x83, 0xEC, 0x28,
                                           0x48, 0x8B, 0xFA, 0x4C, 0x8B, 0xF1, 0x48, 0x85,
                                           0xD2, 0x0F, 0x84, 0x6D, 0x01, 0x00, 0x00, 0x8B};
+constexpr Prologue kSetGameDataChrTypePrologue = {
+    0x48, 0x83, 0xEC, 0x28, 0x80, 0xB9, 0x70, 0x08, 0x00, 0x00, 0x00, 0x44,
+    0x8B, 0xC2, 0x89, 0x91, 0x8C, 0x00, 0x00, 0x00, 0x0F, 0xB6, 0x91, 0xB2};
 
 constexpr Prologue kMakeKeyPrologue = {0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B,
                                        0xD9, 0x48, 0xC7, 0x01, 0x00, 0x00, 0x00, 0x00,
@@ -235,7 +241,8 @@ bool check_world(Report& report, Context& context) noexcept {
                       &kCollisionListenerCtorPrologue},
                      {"RegisterListener", kRegisterListenerRva, &kRegisterListenerPrologue},
                      {"SerializeEquip", kSerializeEquipRva, &kSerializeEquipPrologue},
-                     {"ApplyEquip", kApplyEquipRva, &kApplyEquipPrologue}};
+                     {"ApplyEquip", kApplyEquipRva, &kApplyEquipPrologue},
+                     {"SetGameDataChrType", kSetGameDataChrTypeRva, &kSetGameDataChrTypePrologue}};
     for (const auto& function : functions) {
         if (!prologue_matches(context.base + function.rva, *function.prologue)) {
             return fail(report, "prologue",
@@ -374,10 +381,45 @@ CallOutcome call_init_player(std::uintptr_t function, std::uintptr_t player) noe
     return outcome;
 }
 
-CallOutcome call_set_player_id(std::uintptr_t function, std::uintptr_t player) noexcept {
+CallOutcome call_set_player_id(std::uintptr_t function, std::uintptr_t player,
+                               std::int32_t chr_type = kE1PlayerKind) noexcept {
     CallOutcome outcome;
-    SEKIRO_GUARDED_CALL(outcome, reinterpret_cast<SetPlayerIdFn>(function)(player, kE1PlayerKind));
+    SEKIRO_GUARDED_CALL(outcome, reinterpret_cast<SetPlayerIdFn>(function)(player, chr_type));
     return outcome;
+}
+
+CallOutcome call_set_game_data_chr_type(std::uintptr_t function, std::uintptr_t game_data,
+                                        std::int32_t chr_type) noexcept {
+    CallOutcome outcome;
+    SEKIRO_GUARDED_CALL(outcome, reinterpret_cast<SetPlayerIdFn>(function)(game_data, chr_type));
+    return outcome;
+}
+
+// Applies Sekiro's native 3-step chrType update (FUN_1408d87e0):
+//   1. FUN_1407c4220(PlayerGameData, chr_type)
+//   2. OR 0x10 (FUN_1407b8dc0) on slab per-slot flag byte so the engine rebuilds the shader
+//   3. FUN_1409f5170(PlayerIns, chr_type)
+// chr_type = 0 renders the real opaque Wolf skin; chr_type = 1 renders the white phantom glow.
+void apply_avatar_chr_type(const Context& context, std::uintptr_t player,
+                           std::int32_t chr_type) noexcept {
+    std::uintptr_t avatar_data = 0;
+    if (read_value(player + kGameDataPointerOffset, avatar_data) && avatar_data != 0) {
+        call_set_game_data_chr_type(context.base + kSetGameDataChrTypeRva, avatar_data, chr_type);
+        std::uintptr_t slab = 0, slots = 0, flags = 0;
+        if (read_value(context.base + kSlabGlobalRva, slab) && slab != 0 &&
+            read_value(slab + kSlabSlotTableOffset, slots) && slots != 0 &&
+            avatar_data >= slots && (avatar_data - slots) % kSlabSlotStride == 0 &&
+            read_value(slab + kSlabSlotFlagsOffset, flags) && flags != 0) {
+            const std::uintptr_t slot = (avatar_data - slots) / kSlabSlotStride;
+            std::uint8_t slot_flags = 0;
+            if (slot < kSlabSlotCount && read_value(flags + slot, slot_flags)) {
+                write_value(flags + slot,
+                            static_cast<std::uint8_t>(slot_flags | kSlabChrTypeChanged |
+                                                      kSlabEquipmentChanged));
+            }
+        }
+    }
+    call_set_player_id(context.base + kSetPlayerIdRva, player, chr_type);
 }
 
 CallOutcome call_register_draw(std::uintptr_t function, std::uintptr_t player) noexcept {
@@ -522,8 +564,7 @@ void sync_appearance(const Context& context) noexcept {
         avatar_data == 0 || !read_value(avatar_data + kGameDataIdOffset, avatar_id)) {
         return;
     }
-    g_applied_appearance = peer;
-    g_appearance_applied = true;
+    const auto source = peer;
     peer[0] = avatar_id;  // the apply step copies the id into the target; keep the avatar's own
     if (!call_equip_record(context.base + kApplyEquipRva, avatar_data, peer.data()).returned) return;
     // What the engine's type-0x0C receiver (FUN_1408d7930) does next: FUN_1407b8de0(slot, 1) sets
@@ -537,8 +578,10 @@ void sync_appearance(const Context& context) noexcept {
     }
     const std::uintptr_t slot = (avatar_data - slots) / kSlabSlotStride;
     std::uint8_t slot_flags = 0;
-    if (slot < kSlabSlotCount && read_value(flags + slot, slot_flags)) {
-        write_value(flags + slot, static_cast<std::uint8_t>(slot_flags | kSlabEquipmentChanged));
+    if (slot < kSlabSlotCount && read_value(flags + slot, slot_flags) &&
+        write_value(flags + slot, static_cast<std::uint8_t>(slot_flags | kSlabEquipmentChanged))) {
+        g_applied_appearance = source;
+        g_appearance_applied = true;
     }
 }
 
@@ -746,6 +789,11 @@ void run_place(Report& report, float offset_x, float offset_z,
         const CallOutcome initialized = call_init_player(context.base + kInitPlayerRva, player);
         if (call_raised(report, "init", initialized)) return;
         read_value(player + kTeamTypeOffset, g_avatar_coop_team);
+        const std::int32_t initial_chr_type = ui_prefs::current().phantom_appearance ? 1 : 0;
+        if (initial_chr_type != kE1PlayerKind) {
+            apply_avatar_chr_type(context, player, initial_chr_type);
+            if (g_avatar_coop_team >= 0) write_value(player + kTeamTypeOffset, g_avatar_coop_team);
+        }
         if (!set_body_draw(report, context, player, true)) return;
         if (!attach_collision_listener(report, context, player)) return;
         g_player_initialized.store(true);
@@ -783,6 +831,13 @@ using namespace detail;
 
 void set_remote_avatar_shown(bool shown) noexcept { g_avatar_shown.store(shown); }
 
+void reset_appearance() noexcept {
+    std::lock_guard lock(g_peer_appearance_mutex);
+    g_have_peer_appearance = false;
+    g_appearance_applied = false;
+    g_next_appearance_send_ms = 0;
+}
+
 // True once the local player has existed and stood on ground for kWorldSettleMs. An avatar
 // created while the map is still loading never activates (draw mode -2, no ground contact).
 bool world_settled(const Context& context) noexcept {
@@ -817,10 +872,13 @@ bool ensure_remote_avatar() noexcept {
     if (!state_relay::stats().local_attached && !state_relay::attach_local(context.local_player)) {
         return false;
     }
+    // A type-1 delta can omit movement. Wait for a usable position before creating
+    // the actor: creating it too early leaves the NetworkManipulator idle.
+    float peer_position[3] = {};
+    if ((!context.created_player || !g_player_initialized.load()) &&
+        !state_relay::latest_inbound_position(peer_position)) return false;
     if (context.created_player == 0) {
-        // An avatar created before the peer's first state message never starts updating (its
-        // NetworkManipulator stays idle, draw mode -2), so wait for that message.
-        if (g_create_attempted.load() || !state_relay::has_inbound_state()) return false;
+        if (g_create_attempted.load()) return false;
         Report create_report;
         run_create(create_report, false, true);
         context = Context{};
@@ -832,8 +890,6 @@ bool ensure_remote_avatar() noexcept {
         // Place it where the peer actually is: a spot beside the local player can be inside
         // scenery (e.g. the Sculptor's Idol at a fresh load), and the engine then never completes
         // the placement request (PlayerIns+0x1AF5), leaving the avatar inactive.
-        float peer_position[3] = {};
-        if (!state_relay::latest_inbound_position(peer_position)) return false;
         run_place(place_report, 0.0f, 0.0f, peer_position);
         if (!g_player_initialized.load()) return false;
     }
@@ -865,12 +921,20 @@ void detail::maintain_remote_avatar() noexcept {
             set_body_draw(report, context, context.created_player, g_avatar_shown.load());
         }
 
+        // Live toggle between Real Wolf skin (chrType=0) and Co-op White Phantom (chrType=1).
+        std::int32_t current_chr_type = -1;
+        const std::int32_t wanted_chr_type = ui_prefs::current().phantom_appearance ? 1 : 0;
+        if (read_value(context.created_player + kPlayerIdOffset, current_chr_type) &&
+            current_chr_type != wanted_chr_type) {
+            apply_avatar_chr_type(context, context.created_player, wanted_chr_type);
+        }
+
         // Team for the current mode: hostile in PvP, the engine's own (ally) team in co-op. The
         // mode can change at runtime, and the engine re-derives ChrIns+0x74 on some events.
         std::int32_t team = 0;
         if (g_avatar_coop_team >= 0 && read_value(context.created_player + kTeamTypeOffset, team)) {
             const std::int32_t wanted =
-                game_mode() == GameMode::pvp ? kPvpTeamType : g_avatar_coop_team;
+                g_avatar_shown.load() && game_mode() == GameMode::pvp ? kPvpTeamType : g_avatar_coop_team;
             if (team != wanted) write_value(context.created_player + kTeamTypeOffset, wanted);
         }
     }

@@ -1,10 +1,7 @@
 #include "sekiro_1_06_state_relay.hpp"
+#include "sekiro_1_06_state_hp.hpp"
 
-#define WIN32_LEAN_AND_MEAN
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
+#include "game_memory.hpp"
 
 #include <cstring>
 #include <deque>
@@ -30,7 +27,6 @@ constexpr std::uintptr_t kManipulatorOffset = 0x58;        // in PlayerIns
 constexpr std::uintptr_t kNetStateOffset = 0x340;          // in NetworkManipulator
 constexpr std::uintptr_t kNetStateHolderOffset = 0x1E0;    // in the net state object
 constexpr std::uintptr_t kHolderSessionOffset = 0x18;      // in the holder
-constexpr std::size_t kPositionOffsetInPacket = 16;        // 3 x f32 world position
 constexpr std::size_t kMaxInboundPackets = 64;
 // A remote player whose session has no peer key (our PlayerDebugSession avatar) is displaced by
 // FUN_1408dd290 every time a state message is decoded: a debug-loopback feature that rings clones
@@ -70,7 +66,7 @@ std::mutex g_mutex;
 VtableCopy g_local;
 VtableCopy g_remote;
 SendFn g_original_send = nullptr;
-std::deque<StatePacket> g_outbound;
+std::deque<TimedPacket> g_outbound;
 std::deque<TimedPacket> g_inbound_state;     // type 1
 std::deque<TimedPacket> g_inbound_behavior;  // type 0x18
 Stats g_stats;
@@ -84,14 +80,6 @@ std::uintptr_t module_base() noexcept {
     return reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
 }
 
-template <typename T>
-bool read_value(std::uintptr_t address, T& out) noexcept {
-    SIZE_T read = 0;
-    return address != 0 &&
-           ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(address), &out,
-                             sizeof(T), &read) != 0 &&
-           read == sizeof(T);
-}
 
 std::uintptr_t debug_session_of(std::uintptr_t player) noexcept {
     std::uintptr_t session = 0;
@@ -120,13 +108,24 @@ std::deque<TimedPacket>& inbound_queue(std::uint32_t type) {
     return type == kBehaviorMessageType ? g_inbound_behavior : g_inbound_state;
 }
 
-void queue_inbound_locked(const StatePacket& packet, unsigned long long release_ms) {
-    std::deque<TimedPacket>& queue = inbound_queue(packet.type);
+void enqueue_locked(std::deque<TimedPacket>& queue, const StatePacket& packet,
+                    unsigned long long release_ms) {
+    if (!packet.size || packet.size > packet.bytes.size()) {
+        ++g_stats.dropped;
+        return;
+    }
     if (queue.size() >= kMaxInboundPackets) {
         queue.pop_front();
         ++g_stats.dropped;
     }
     queue.push_back({release_ms, packet});
+}
+
+void discard_expired(std::deque<TimedPacket>& queue, unsigned long long now) {
+    while (!queue.empty() && now >= queue.front().release_ms + kPacketLifetimeMs) {
+        queue.pop_front();
+        ++g_stats.dropped;
+    }
 }
 
 void tap_send(void* self, const void* buffer, std::uint32_t size, std::uint32_t type) {
@@ -142,16 +141,17 @@ void tap_send(void* self, const void* buffer, std::uint32_t size, std::uint32_t 
         std::lock_guard lock(g_mutex);
         ++g_stats.tapped;
         if (g_loopback) {
-            if (type == kStateMessageType && size >= kPositionOffsetInPacket + sizeof(float)) {
+            const auto offset = type == kStateMessageType
+                ? avatar_vitals::parse_player_layout({packet.bytes.data(), size}).position_offset : 0;
+            if (offset != 0) {
                 float x = 0.0f;
-                std::memcpy(&x, packet.bytes.data() + kPositionOffsetInPacket, sizeof(x));
+                std::memcpy(&x, packet.bytes.data() + offset, sizeof(x));
                 x += g_loopback_offset_x;
-                std::memcpy(packet.bytes.data() + kPositionOffsetInPacket, &x, sizeof(x));
+                std::memcpy(packet.bytes.data() + offset, &x, sizeof(x));
             }
-            queue_inbound_locked(packet, GetTickCount64() + g_loopback_delay_ms);
+            enqueue_locked(inbound_queue(type), packet, GetTickCount64() + g_loopback_delay_ms);
         } else {
-            if (g_outbound.size() >= kMaxInboundPackets) g_outbound.pop_front();
-            g_outbound.push_back(packet);
+            enqueue_locked(g_outbound, packet, GetTickCount64());
         }
     }
     // Keep the engine's own behaviour (its debug loopback ring) intact.
@@ -168,8 +168,7 @@ void capture_hit(void* /*self*/, const void* record) {
     std::memcpy(packet.bytes.data(), record, kHitMessageSize);
     std::lock_guard lock(g_mutex);
     ++g_stats.hits_captured;
-    if (g_outbound.size() >= kMaxInboundPackets) g_outbound.pop_front();
-    g_outbound.push_back(packet);
+    enqueue_locked(g_outbound, packet, GetTickCount64());
 }
 
 ReceiveResult* feed_receive(void* /*self*/, ReceiveResult* out, const ReceiveBuffer* buffer,
@@ -184,14 +183,25 @@ ReceiveResult* feed_receive(void* /*self*/, ReceiveResult* out, const ReceiveBuf
     // the remote from draining the engine's shared debug ring.
     if (!is_relayed_type(type) || buffer == nullptr || buffer->data == nullptr) return out;
     std::deque<TimedPacket>& queue = inbound_queue(type);
-    if (queue.empty() || queue.front().release_ms > GetTickCount64()) return out;
+    const auto now = GetTickCount64();
+    discard_expired(queue, now);
+    if (queue.empty() || queue.front().release_ms > now) return out;
     const StatePacket& packet = queue.front().packet;
     if (packet.size <= static_cast<std::uint32_t>(buffer->capacity)) {
         std::memcpy(buffer->data, packet.bytes.data(), packet.size);
+        // Capacity is known only after creation. Scale the copy the engine actually
+        // consumes, never the source packet or the character's HP after decoding.
+        if (!g_loopback && type == kStateMessageType && g_stats.avatar_max_hp &&
+            avatar_vitals::normalize_state_hp(
+                {static_cast<std::uint8_t*>(buffer->data), packet.size}, g_stats.avatar_max_hp)) {
+            ++g_stats.hp_scaled;
+        }
         out->data = buffer->data;
         out->capacity = buffer->capacity;
         out->size = packet.size;
         ++g_stats.fed;
+    } else {
+        ++g_stats.dropped;
     }
     queue.pop_front();
     return out;
@@ -267,9 +277,16 @@ void maintain(std::uintptr_t local_player) noexcept {
     if (read_value(session, vtable) && vtable != g_local.table()) attach_local(local_player);
 }
 
+void set_avatar_max_hp(std::int32_t maximum) noexcept {
+    std::lock_guard lock(g_mutex);
+    g_stats.avatar_max_hp = maximum > 0 && maximum <= UINT16_MAX
+        ? static_cast<std::uint16_t>(maximum) : 0;
+}
+
 void forget_remote() noexcept {
     std::lock_guard lock(g_mutex);
     g_remote.object = 0;
+    g_stats.avatar_max_hp = 0;
     g_stats.remote_attached = false;
     g_inbound_state.clear();
     g_inbound_behavior.clear();
@@ -280,6 +297,7 @@ void detach_all() noexcept {
     restore(g_local);
     restore(g_remote);
     g_stats.local_attached = false;
+    g_stats.avatar_max_hp = 0;
     g_stats.remote_attached = false;
     g_inbound_state.clear();
     g_inbound_behavior.clear();
@@ -295,35 +313,33 @@ void set_loopback(bool enabled, std::uint32_t delay_ms, float offset_x) noexcept
 
 bool pop_outbound(StatePacket& packet) noexcept {
     std::lock_guard lock(g_mutex);
+    discard_expired(g_outbound, GetTickCount64());
     if (g_outbound.empty()) return false;
-    packet = g_outbound.front();
+    packet = g_outbound.front().packet;
     g_outbound.pop_front();
     return true;
 }
 
 void push_outbound(const StatePacket& packet) noexcept {
     std::lock_guard lock(g_mutex);
-    if (g_outbound.size() >= kMaxInboundPackets) g_outbound.pop_front();
-    g_outbound.push_back(packet);
+    enqueue_locked(g_outbound, packet, GetTickCount64());
 }
 
 void push_inbound(const StatePacket& packet) noexcept {
     std::lock_guard lock(g_mutex);
-    queue_inbound_locked(packet, 0);
-}
-
-bool has_inbound_state() noexcept {
-    std::lock_guard lock(g_mutex);
-    return !g_inbound_state.empty();
+    if (is_relayed_type(packet.type))
+        enqueue_locked(inbound_queue(packet.type), packet, GetTickCount64());
 }
 
 bool latest_inbound_position(float (&position)[3]) noexcept {
     std::lock_guard lock(g_mutex);
-    if (g_inbound_state.empty()) return false;
-    const StatePacket& packet = g_inbound_state.back().packet;
-    if (packet.size < kPositionOffsetInPacket + sizeof(position)) return false;
-    std::memcpy(position, packet.bytes.data() + kPositionOffsetInPacket, sizeof(position));
-    return true;
+    discard_expired(g_inbound_state, GetTickCount64());
+    for (auto it = g_inbound_state.rbegin(); it != g_inbound_state.rend(); ++it) {
+        const auto& packet = it->packet;
+        if (packet.size <= packet.bytes.size() &&
+            avatar_vitals::read_state_position({packet.bytes.data(), packet.size}, position)) return true;
+    }
+    return false;
 }
 
 Stats stats() noexcept {

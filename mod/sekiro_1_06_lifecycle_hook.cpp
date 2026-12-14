@@ -4,6 +4,7 @@
 #include "game_thread_mailbox.hpp"
 #include "iat_patch.hpp"
 #include "mod_messages.hpp"
+#include "sekiro_1_06_idol_warp.hpp"
 #include "sekiro_1_06_player_factory.hpp"
 #include "sekiro_1_06_ui_overlay.hpp"
 
@@ -53,16 +54,19 @@ extern "C" void sekiro106_lifecycle_canary() noexcept {
     mod_messages::tick();
     duel_bot::tick();
 
-    // Keybinds: F6 lobby action, F7 lobby refresh, F9 HUD visibility toggle.
-    static bool was_f6 = false, was_f7 = false, was_f9 = false;
+    // Keybinds: F6 lobby action, F7 lobby refresh, F8 follow host Idol, F9 HUD toggle.
+    static bool was_f6 = false, was_f7 = false, was_f8 = false, was_f9 = false;
     const bool f6 = (GetAsyncKeyState(VK_F6) & 0x8000) != 0;
     const bool f7 = (GetAsyncKeyState(VK_F7) & 0x8000) != 0;
+    const bool f8 = (GetAsyncKeyState(VK_F8) & 0x8000) != 0;
     const bool f9 = (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
     if (f6 && !was_f6) g_lobby_action_requested.store(true);
     if (f7 && !was_f7) g_lobby_refresh_requested.store(true);
+    if (f8 && !was_f8) sekiro106::idol_warp::request_follow_now();
     if (f9 && !was_f9) Sekiro106UiOverlay::toggle_visible();
     was_f6 = f6;
     was_f7 = f7;
+    was_f8 = f8;
     was_f9 = f9;
 }
 

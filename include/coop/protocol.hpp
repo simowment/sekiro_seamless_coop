@@ -15,13 +15,13 @@
 namespace coop {
 
 inline constexpr std::uint16_t kProtocolMajor = 0;
-inline constexpr std::uint16_t kProtocolMinor = 4;
+inline constexpr std::uint16_t kProtocolMinor = 5;
 inline constexpr std::size_t kHeaderSize = 40;
 inline constexpr std::size_t kMaxDatagramSize = 1200;
 inline constexpr std::size_t kMaxPlayerNameLength = 32;
 inline constexpr std::size_t kMaxBuildIdLength = 64;
 inline constexpr std::size_t kMaxRejectMessageLength = 128;
-inline constexpr std::size_t kMaxNativeStateSize = 1024;
+inline constexpr std::size_t kMaxNativeStateSize = kMaxDatagramSize - kHeaderSize - sizeof(std::uint16_t);
 inline constexpr std::size_t kReconnectTokenSize = 16;
 inline constexpr std::uint64_t kMaxSessionTickMs = 7ULL * 24ULL * 60ULL * 60ULL * 1000ULL;
 

@@ -10,6 +10,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -52,7 +53,7 @@ std::string g_peer_name;
 bool g_peer_dirty = false;
 unsigned long long g_next_publish_ms = 0;  // game thread
 bool g_steam_checked = false;  // game thread
-unsigned long long g_next_send_ms = 0;
+std::atomic<unsigned long long> g_next_send_ms{0};
 NameFmg g_fmg;                 // game thread
 
 template <typename T>
@@ -139,6 +140,13 @@ void set_local_name(const std::string& name) {
 std::string peer_name() {
     std::lock_guard lock(g_mutex);
     return g_peer_name;
+}
+
+void reset_session() noexcept {
+    std::lock_guard lock(g_mutex);
+    g_peer_name.clear();
+    g_peer_dirty = false;
+    g_next_publish_ms = g_next_send_ms = 0;
 }
 
 std::string ini_display_name() {

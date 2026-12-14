@@ -1,0 +1,75 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.2.0)'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows-x64:
+    runs-on: windows-2022
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Configure MSVC Release
+        shell: pwsh
+        run: |
+          cmake -S . -B build/release -G "Visual Studio 17 2022" -A x64 `
+            -DCOOP_ENABLE_STEAM=OFF -DCOOP_ENABLE_GNS=OFF -DCOOP_WARNINGS_AS_ERRORS=ON
+
+      - name: Build & Test Release
+        shell: pwsh
+        run: |
+          cmake --build build/release --config Release --parallel
+          ctest --test-dir build/release -C Release --output-on-failure
+
+      - name: Package Release Assets & SHA256SUMS
+        shell: pwsh
+        run: |
+          $tag = if ("${{ inputs.tag }}" -ne "") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item build/release/bin/Release/dinput8.dll dist/dinput8.dll
+          Copy-Item build/release/bin/Release/sekiro_coop_prototype.dll dist/sekiro_coop_prototype.dll
+          Copy-Item config/sekiro_coop.ini dist/sekiro_coop.ini
+          Copy-Item config/sekiro_coop_supported_builds.txt dist/sekiro_coop_supported_builds.txt
+
+          $zipName = "sekiro-seamless-coop-$tag-windows-x64.zip"
+          Compress-Archive -Path dist/dinput8.dll,dist/sekiro_coop_prototype.dll,dist/sekiro_coop.ini,dist/sekiro_coop_supported_builds.txt `
+            -DestinationPath "dist/$zipName" -Force
+
+          $sumFiles = @("dinput8.dll", "sekiro_coop_prototype.dll", "sekiro_coop_supported_builds.txt", $zipName)
+          $lines = foreach ($f in $sumFiles) {
+            $h = (Get-FileHash -Algorithm SHA256 -Path "dist/$f").Hash.ToLowerInvariant()
+            "$h  $f"
+          }
+          [System.IO.File]::WriteAllLines((Resolve-Path dist).Path + "\SHA256SUMS.txt", $lines)
+          Get-Content dist/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = if ("${{ inputs.tag }}" -ne "") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $assets = @(
+            "dist/sekiro-seamless-coop-$tag-windows-x64.zip",
+            "dist/dinput8.dll",
+            "dist/sekiro_coop_prototype.dll",
+            "dist/sekiro_coop_supported_builds.txt",
+            "dist/SHA256SUMS.txt"
+          )
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag @assets --clobber
+          } else {
+            gh release create $tag @assets --title "Sekiro Seamless Co-op $tag" --generate-notes
+          }

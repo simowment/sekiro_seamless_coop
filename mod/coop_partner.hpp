@@ -54,6 +54,7 @@ enum class WarpBlockReason {
     peer_downed,
     too_far_different_area,
     cooldown_active,
+    world_unavailable,
 };
 
 struct PartnerHudState {
@@ -93,6 +94,7 @@ struct EventToast {
         case WarpBlockReason::too_far_different_area:
             return "Partner is too far away (different loaded area)";
         case WarpBlockReason::cooldown_active: return "Warp cooling down (3 s)";
+        case WarpBlockReason::world_unavailable: return "Waiting for both worlds outside a boss fight";
     }
     return "Unavailable";
 }
@@ -126,8 +128,8 @@ struct EventToast {
 }
 
 // Computes distance, height difference, and 8-way relative compass label from local player to peer.
-// Sekiro 1.06 forward vector (verified from live diagnostics): (-sin(yaw), -cos(yaw));
-// right vector in right-handed Y-up coordinates: (+cos(yaw), -sin(yaw)).
+// Sekiro 1.06 uses DirectX left-handed Y-up coordinates (verified from live Host/Client frames):
+// forward vector = (-sin(yaw), -cos(yaw)); right vector = up x fwd = (-cos(yaw), +sin(yaw)).
 [[nodiscard]] inline PartnerBearing compute_partner_bearing(const float (&local_xyz)[3],
                                                             float local_yaw,
                                                             const float (&peer_xyz)[3]) noexcept {
@@ -152,8 +154,8 @@ struct EventToast {
     }
     const float fwd_x = -std::sin(local_yaw);
     const float fwd_z = -std::cos(local_yaw);
-    const float right_x = std::cos(local_yaw);
-    const float right_z = -std::sin(local_yaw);
+    const float right_x = -std::cos(local_yaw);
+    const float right_z = std::sin(local_yaw);
 
     const float forward_dot = dx * fwd_x + dz * fwd_z;
     const float right_dot = dx * right_x + dz * right_z;
@@ -214,7 +216,7 @@ void request_ping(PingKind kind) noexcept;
 void post_event(const std::string& message) noexcept;
 
 void receive_ping(const std::uint8_t* data, std::size_t size) noexcept;
-void tick() noexcept;
+void tick(bool active, bool can_regroup) noexcept;
 
 [[nodiscard]] PartnerHudState hud_state() noexcept;
 [[nodiscard]] std::vector<std::string> active_events() noexcept;

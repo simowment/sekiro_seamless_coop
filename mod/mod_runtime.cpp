@@ -1,3 +1,4 @@
+#include "auto_updater.hpp"
 #include "crash_telemetry.hpp"
 #include "runtime_abi.hpp"
 #include "sekiro_1_06_lifecycle_hook.hpp"
@@ -65,8 +66,6 @@ void debug_log(const std::string& msg) noexcept {
 // Worker tick interval — ~60 Hz
 constexpr auto kWorkerTickInterval = std::chrono::milliseconds{16};
 
-// Fixed build identifier for this project version
-constexpr const char* kBuildId = "sekiro-1.6.0.0";
 
 // -----------------------------------------------------------------------
 // Module-global state
@@ -93,37 +92,10 @@ bool g_hook_installed = false;
 // kAvatarRetryIntervalTicks to make sure it exists; the game thread recreates it after a reload.
 std::atomic<bool> g_avatar_request_pending{false};
 std::uint32_t g_avatar_retry_cooldown = 0;
+std::uint64_t g_last_peer_sample = 0;
+unsigned long long g_peer_sample_deadline = 0;
 constexpr std::uint32_t kAvatarRetryIntervalTicks = 60;  // ~1 second at 60 Hz
 
-// Moves the engine's state messages between the relay and the session. Worker thread, g_mutex held.
-void pump_native_state(coop::CoopSession& session) {
-    // Wire blob: one byte of engine message type, then the message.
-    sekiro106::state_relay::StatePacket packet;
-    std::vector<std::byte> blob;
-    while (sekiro106::state_relay::pop_outbound(packet)) {
-        if (packet.size + 1 > coop::kMaxNativeStateSize) continue;
-        blob.resize(packet.size + 1);
-        blob[0] = static_cast<std::byte>(packet.type);
-        std::memcpy(blob.data() + 1, packet.bytes.data(), packet.size);
-        session.queue_native_state(blob);
-    }
-    while (session.pop_remote_native_state(blob)) {
-        if (blob.size() < 2 || blob.size() - 1 > packet.bytes.size()) continue;
-        packet.type = static_cast<std::uint32_t>(blob[0]);
-        if (mod_messages::dispatch(static_cast<std::uint8_t>(blob[0]),
-                                   reinterpret_cast<const std::uint8_t*>(blob.data() + 1),
-                                   blob.size() - 1)) {
-            continue;
-        }
-        if (!sekiro106::state_relay::is_relayed_type(packet.type)) continue;
-        packet.size = static_cast<std::uint32_t>(blob.size() - 1);
-        std::memcpy(packet.bytes.data(), blob.data() + 1, packet.size);
-        if (packet.type == sekiro106::state_relay::kStateMessageType) {
-            sekiro106::avatar_vitals::scale_state_hp(packet.bytes.data(), packet.size);
-        }
-        sekiro106::state_relay::push_inbound(packet);
-    }
-}
 
 void request_remote_avatar() {
     if (g_avatar_request_pending.load()) return;
@@ -134,7 +106,7 @@ void request_remote_avatar() {
     g_avatar_retry_cooldown = kAvatarRetryIntervalTicks;
     g_avatar_request_pending.store(true);
     GameThreadMailbox::instance().enqueue([]() noexcept {
-        sekiro106::player_factory::ensure_remote_avatar();
+        if (mod_messages::ready()) sekiro106::player_factory::ensure_remote_avatar();
         g_avatar_request_pending.store(false);
     });
 }
@@ -326,7 +298,7 @@ void worker_main() {
                             session_config.remote_host = std::to_string(host_id);
                             session_config.remote_port = 27050;
                             session_config.display_name = g_cached_config.display_name;
-                            session_config.build_id = kBuildId;
+                            session_config.build_id = mod_messages::kBuildId;
                             auto transport = std::make_unique<coop::SteamTransport>();
                             auto session = std::make_unique<coop::CoopSession>(
                                 std::move(transport),
@@ -379,7 +351,17 @@ void worker_main() {
 
 #if !defined(SEKIRO_COOP_TEST_BUILD)
                     if (current_state == coop::SessionState::connected) {
-                        if (auto remote_state = g_session->latest_remote_state()) {
+                        const bool ready = mod_messages::exchange(g_session.get());
+                        const auto samples = g_session->stats().remote_state_samples;
+                        const auto now_ms = GetTickCount64();
+                        if (!ready) {
+                            g_peer_sample_deadline = 0;
+                        } else if (samples != g_last_peer_sample) {
+                            g_peer_sample_deadline = now_ms + 1000;
+                        }
+                        g_last_peer_sample = samples;
+                        if (auto remote_state = g_session->latest_remote_state();
+                            remote_state && now_ms < g_peer_sample_deadline) {
                             // Update peer info in UI overlay.
                             char peer_buf[256];
                             std::snprintf(peer_buf, sizeof(peer_buf),
@@ -394,18 +376,17 @@ void worker_main() {
                             sekiro106::peer_position::set_latest(*remote_state);
 
                         } else {
-                            Sekiro106UiOverlay::set_peer_info("No peer data");
+                            sekiro106::peer_position::set_latest(std::nullopt);
+                            Sekiro106UiOverlay::set_peer_info("Waiting for peer world");
                         }
-                        request_remote_avatar();
-                        sekiro106::player_factory::set_remote_avatar_shown(true);
-                        sekiro106::coop_partner::set_connected(true);
-                        pump_native_state(*g_session);
+                        if (ready) request_remote_avatar();
                     } else {
+                        g_peer_sample_deadline = 0;
                         sekiro106::peer_position::set_latest(std::nullopt);
                         Sekiro106UiOverlay::set_peer_info("None");
                         // The peer left (or has not joined yet): hide its avatar.
                         sekiro106::player_factory::set_remote_avatar_shown(false);
-                        sekiro106::coop_partner::set_connected(false);
+                        mod_messages::exchange(nullptr);
                     }
 #endif
 
@@ -598,7 +579,7 @@ int sekiro_coop_runtime_initialize(const SekiroCoopRuntimeConfig* config) noexce
         session_config.remote_port = config->remote_port;
         session_config.remote_host = config->remote_host;
         session_config.display_name = config->display_name;
-        session_config.build_id = kBuildId;
+        session_config.build_id = mod_messages::kBuildId;
 
 #if defined(COOP_HAS_GNS)
         const bool use_gns = is_gns_transport_configured();
@@ -696,6 +677,7 @@ int sekiro_coop_runtime_initialize(const SekiroCoopRuntimeConfig* config) noexce
 
         g_initialized.store(true);
         crash_telemetry_guard.armed = false;
+        auto_update::start_background_check_if_enabled();
         return 0;
 
     } catch (const std::exception& e) {
@@ -784,6 +766,7 @@ void sekiro_coop_runtime_shutdown() noexcept {
         }
 
         // 1. Stop atomic — worker observes this and exits its loop
+        auto_update::shutdown();
         g_worker_stop.store(true);
 
         // 2. Join worker — no more ticks after this point
@@ -810,6 +793,7 @@ void sekiro_coop_runtime_shutdown() noexcept {
         }
 
 #if !defined(SEKIRO_COOP_TEST_BUILD)
+        mod_messages::exchange(nullptr);
         sekiro106::coop_partner::set_connected(false);
         Sekiro106UiOverlay::shutdown();
 #endif
