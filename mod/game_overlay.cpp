@@ -17,6 +17,7 @@
 #include "imgui.h"
 
 #include <atomic>
+#include <string>
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND window, UINT message,
                                                              WPARAM wparam, LPARAM lparam);
@@ -41,6 +42,7 @@ HWND g_window = nullptr;
 ID3D11Device* g_device = nullptr;
 ID3D11DeviceContext* g_context = nullptr;
 ID3D11RenderTargetView* g_target = nullptr;
+ImFont* g_serif_font = nullptr;
 bool g_ready = false;
 std::atomic<bool> g_menu_open{false};
 using ClipCursorFn = BOOL(WINAPI*)(const RECT* rect);
@@ -138,6 +140,19 @@ bool attach(IDXGISwapChain* swap_chain) {
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
     io.LogFilename = nullptr;
+    io.Fonts->AddFontDefault();
+    char win_dir[MAX_PATH] = {};
+    if (GetWindowsDirectoryA(win_dir, MAX_PATH) > 0) {
+        constexpr const char* kSerifCandidates[] = {
+            "\\Fonts\\georgia.ttf", "\\Fonts\\times.ttf", "\\Fonts\\cambria.ttc"};
+        for (const char* rel : kSerifCandidates) {
+            const std::string font_path = std::string(win_dir) + rel;
+            if (GetFileAttributesA(font_path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                g_serif_font = io.Fonts->AddFontFromFileTTF(font_path.c_str(), 19.0f);
+                if (g_serif_font != nullptr) break;
+            }
+        }
+    }
     ImGui::StyleColorsDark();
     ImGui_ImplWin32_Init(g_window);
     ImGui_ImplDX11_Init(g_device, g_context);
@@ -263,5 +278,7 @@ bool install(DrawFn draw) noexcept {
     UnregisterClassW(window_class.lpszClassName, window_class.hInstance);
     return hooked;
 }
+
+ImFont* serif_font() noexcept { return g_serif_font; }
 
 }  // namespace game_overlay

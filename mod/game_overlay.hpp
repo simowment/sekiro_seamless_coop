@@ -9,6 +9,8 @@
 // the overlay takes the mouse and keyboard (including raw input) away from the game and releases
 // the cursor clip the game sets (ClipCursor import).
 
+struct ImFont;
+
 namespace game_overlay {
 
 // Called inside each ImGui frame on the render thread. `menu_open` tells whether interactive
@@ -17,5 +19,9 @@ using DrawFn = void (*)(bool menu_open);
 
 // Any thread, once. Returns false when Direct3D 11 is unavailable; the game is unaffected then.
 bool install(DrawFn draw) noexcept;
+
+// Optional native Windows serif font (Georgia / Times New Roman) for FromSoftware-style HUD text.
+// Returns nullptr if unavailable (caller falls back to ImGui's default font).
+[[nodiscard]] ImFont* serif_font() noexcept;
 
 }  // namespace game_overlay

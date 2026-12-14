@@ -91,103 +91,105 @@ void draw_partner_bars(const sekiro106::coop_partner::PartnerHudState& partner,
     }
 }
 
-// Borderless FromSoftware-style top-left partner HP & Posture frame (Sekiro dark gold/crimson palette).
+// Minimalist FromSoftware-style top-left partner HP bar (Elden Ring / Sekiro aesthetic):
+// zero background box, crisp serif name with soft drop-shadow, metallic bronze-beveled crimson HP
+// bar, and an on-demand razor-thin Sekiro posture line that appears only during posture buildup.
 void draw_fromsoft_party_widget(const sekiro106::coop_partner::PartnerHudState& partner,
-                                const std::string& partner_name, GameMode mode) {
+                                const std::string& partner_name, GameMode /*mode*/) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImFont* font = game_overlay::serif_font();
+    if (font != nullptr) ImGui::PushFont(font);
+
     const ImVec2 origin = ImGui::GetCursorScreenPos();
-    const float width = 276.0f;
-    const float height = 48.0f;
+    const float bar_w = 186.0f;
+    const float bar_h = 7.0f;
+    const float text_h = ImGui::GetFontSize();
 
-    // Subtle dark ink-wash gradient backing (fades smoothly rightwards like native FromSoft HUDs).
-    dl->AddRectFilledMultiColor(
-        ImVec2(origin.x - 6.0f, origin.y - 3.0f),
-        ImVec2(origin.x + width + 14.0f, origin.y + height + 2.0f),
-        IM_COL32(10, 9, 8, 175), IM_COL32(10, 9, 8, 25),
-        IM_COL32(10, 9, 8, 25), IM_COL32(10, 9, 8, 175));
+    // Crisp serif partner name directly over the 3D scene (no box, soft shadow).
+    const char* name = partner_name.empty() ? "Wolf" : partner_name.c_str();
+    const ImVec2 name_pos(origin.x + 2.0f, origin.y);
+    dl->AddText(ImVec2(name_pos.x + 1.0f, name_pos.y + 2.0f), IM_COL32(0, 0, 0, 175), name);
+    dl->AddText(ImVec2(name_pos.x + 1.0f, name_pos.y + 1.0f), IM_COL32(0, 0, 0, 215), name);
+    dl->AddText(name_pos,
+                partner.downed ? IM_COL32(198, 174, 152, 225) : IM_COL32(236, 228, 206, 245),
+                name);
 
-    // Small diamond emblem (jade-gold in Co-op, crimson in PvP, muted red when downed).
-    const ImU32 emblem_col = partner.downed
-                                 ? IM_COL32(215, 65, 65, 240)
-                                 : (mode == GameMode::pvp ? IM_COL32(215, 78, 72, 240)
-                                                          : IM_COL32(188, 160, 96, 240));
-    const ImVec2 c(origin.x + 7.0f, origin.y + 9.0f);
-    dl->AddQuadFilled(ImVec2(c.x, c.y - 5.0f), ImVec2(c.x + 5.0f, c.y),
-                      ImVec2(c.x, c.y + 5.0f), ImVec2(c.x - 5.0f, c.y), emblem_col);
-    dl->AddQuad(ImVec2(c.x, c.y - 5.0f), ImVec2(c.x + 5.0f, c.y),
-                ImVec2(c.x, c.y + 5.0f), ImVec2(c.x - 5.0f, c.y), IM_COL32(240, 224, 175, 210), 1.0f);
-
-    // Partner name (with subtle shadow for legibility over snow/sky).
-    const char* name = partner_name.empty() ? "Co-op Partner" : partner_name.c_str();
-    const ImVec2 name_pos(origin.x + 18.0f, origin.y + 1.0f);
-    dl->AddText(ImVec2(name_pos.x + 1.0f, name_pos.y + 1.0f), IM_COL32(0, 0, 0, 220), name);
-    dl->AddText(name_pos, IM_COL32(242, 234, 214, 255), name);
-
-    // Right-aligned compact status / bearing tag.
-    char tag[48] = {};
-    ImU32 tag_col = IM_COL32(196, 186, 164, 225);
-    if (!partner.has_vitals) {
-        std::snprintf(tag, sizeof(tag), "SYNCING");
-    } else if (partner.downed) {
-        std::snprintf(tag, sizeof(tag), "DOWNED");
-        tag_col = IM_COL32(235, 86, 82, 255);
-    } else if (partner.bearing.valid) {
-        std::snprintf(tag, sizeof(tag), "%.0fm %s",
-                      static_cast<double>(partner.bearing.distance_m), partner.bearing.direction);
-    }
-    if (tag[0] != '\0') {
-        const ImVec2 tsz = ImGui::CalcTextSize(tag);
-        const ImVec2 tpos(origin.x + width - tsz.x, origin.y + 1.0f);
-        dl->AddText(ImVec2(tpos.x + 1.0f, tpos.y + 1.0f), IM_COL32(0, 0, 0, 220), tag);
-        dl->AddText(tpos, tag_col, tag);
+    if (partner.has_vitals && partner.downed) {
+        const char* downed_txt = "Downed";
+        const ImVec2 dsz = ImGui::CalcTextSize(downed_txt);
+        const ImVec2 dpos(origin.x + bar_w - dsz.x, origin.y);
+        dl->AddText(ImVec2(dpos.x + 1.0f, dpos.y + 1.0f), IM_COL32(0, 0, 0, 210), downed_txt);
+        dl->AddText(dpos, IM_COL32(204, 78, 70, 240), downed_txt);
     }
 
-    // Antique-gold Sekiro hairline divider.
-    dl->AddLine(ImVec2(origin.x, origin.y + 19.0f), ImVec2(origin.x + width, origin.y + 19.0f),
-                IM_COL32(178, 148, 90, 170), 1.0f);
-
-    // Crimson HP bar (Sekiro thin metallic frame).
-    const float hp_y = origin.y + 23.0f;
-    const float hp_h = 9.0f;
+    // Thin metallic-beveled FromSoftware HP bar.
+    const float hp_y = origin.y + text_h + 4.0f;
     const float hp_ratio =
         (partner.has_vitals && partner.max_hp > 0) ? safe_ratio(partner.hp, partner.max_hp) : 0.0f;
-    dl->AddRectFilled(ImVec2(origin.x, hp_y), ImVec2(origin.x + width, hp_y + hp_h),
-                      IM_COL32(22, 16, 16, 220));
-    if (hp_ratio > 0.0f) {
-        const float fill_x = origin.x + width * hp_ratio;
-        dl->AddRectFilledMultiColor(
-            ImVec2(origin.x + 1.0f, hp_y + 1.0f), ImVec2(fill_x, hp_y + hp_h - 1.0f),
-            IM_COL32(188, 38, 36, 255), IM_COL32(150, 26, 28, 255),
-            IM_COL32(115, 18, 20, 255), IM_COL32(142, 24, 24, 255));
-        dl->AddLine(ImVec2(origin.x + 1.0f, hp_y + 1.0f), ImVec2(fill_x, hp_y + 1.0f),
-                    IM_COL32(240, 115, 102, 165), 1.0f);
-    }
-    dl->AddRect(ImVec2(origin.x, hp_y), ImVec2(origin.x + width, hp_y + hp_h),
-                IM_COL32(142, 122, 82, 210), 0.0f, 0, 1.0f);
 
-    // Amber Sekiro Posture buildup gauge underneath.
-    const float po_y = hp_y + hp_h + 4.0f;
-    const float po_h = 5.0f;
+    // Soft drop shadow behind bar frame.
+    dl->AddRectFilled(ImVec2(origin.x + 1.0f, hp_y + 1.0f),
+                      ImVec2(origin.x + bar_w + 2.0f, hp_y + bar_h + 2.0f),
+                      IM_COL32(0, 0, 0, 165));
+    // Dark recessed trough.
+    dl->AddRectFilled(ImVec2(origin.x, hp_y), ImVec2(origin.x + bar_w, hp_y + bar_h),
+                      IM_COL32(20, 14, 13, 228));
+    // Deep FromSoft crimson fill gradient with subtle warm top & right-tip sheen.
+    if (hp_ratio > 0.0f) {
+        const float fill_x = origin.x + 1.0f + (bar_w - 2.0f) * hp_ratio;
+        dl->AddRectFilledMultiColor(
+            ImVec2(origin.x + 1.0f, hp_y + 1.0f), ImVec2(fill_x, hp_y + bar_h - 1.0f),
+            IM_COL32(158, 42, 34, 255), IM_COL32(142, 36, 30, 255),
+            IM_COL32(84, 18, 16, 255), IM_COL32(98, 22, 18, 255));
+        dl->AddLine(ImVec2(origin.x + 1.0f, hp_y + 1.0f), ImVec2(fill_x, hp_y + 1.0f),
+                    IM_COL32(214, 94, 78, 115), 1.0f);
+        if (fill_x > origin.x + 4.0f) {
+            dl->AddLine(ImVec2(fill_x - 1.0f, hp_y + 1.0f),
+                        ImVec2(fill_x - 1.0f, hp_y + bar_h - 1.0f),
+                        IM_COL32(236, 178, 146, 150), 1.0f);
+        }
+    }
+    // Antique-bronze metallic bevel frame + crisp bright end caps.
+    dl->AddLine(ImVec2(origin.x, hp_y), ImVec2(origin.x + bar_w, hp_y),
+                IM_COL32(152, 136, 102, 225), 1.0f);
+    dl->AddLine(ImVec2(origin.x, hp_y), ImVec2(origin.x, hp_y + bar_h),
+                IM_COL32(152, 136, 102, 225), 1.0f);
+    dl->AddLine(ImVec2(origin.x, hp_y + bar_h), ImVec2(origin.x + bar_w, hp_y + bar_h),
+                IM_COL32(68, 58, 44, 235), 1.0f);
+    dl->AddLine(ImVec2(origin.x + bar_w, hp_y), ImVec2(origin.x + bar_w, hp_y + bar_h + 1.0f),
+                IM_COL32(168, 152, 116, 230), 1.0f);
+    // Subtle corner gleam on left/right caps.
+    dl->AddLine(ImVec2(origin.x - 1.0f, hp_y + 1.0f), ImVec2(origin.x - 1.0f, hp_y + bar_h - 1.0f),
+                IM_COL32(182, 166, 128, 190), 1.0f);
+    dl->AddLine(ImVec2(origin.x + bar_w + 1.0f, hp_y + 1.0f),
+                ImVec2(origin.x + bar_w + 1.0f, hp_y + bar_h - 1.0f),
+                IM_COL32(182, 166, 128, 190), 1.0f);
+
+    float total_h = (hp_y - origin.y) + bar_h + 4.0f;
+
+    // Sekiro Posture line: appears seamlessly underneath ONLY while partner has posture buildup.
     const std::int32_t buildup =
         (partner.has_vitals && partner.max_posture > 0)
             ? std::clamp(partner.max_posture - partner.posture, 0, partner.max_posture)
             : 0;
-    const float po_ratio =
-        (partner.has_vitals && partner.max_posture > 0) ? safe_ratio(buildup, partner.max_posture)
-                                                        : 0.0f;
-    dl->AddRectFilled(ImVec2(origin.x, po_y), ImVec2(origin.x + width, po_y + po_h),
-                      IM_COL32(24, 20, 14, 210));
-    if (po_ratio > 0.0f) {
-        const float fill_x = origin.x + width * po_ratio;
+    if (buildup > 0 && partner.max_posture > 0) {
+        const float po_y = hp_y + bar_h + 3.0f;
+        const float po_h = 3.0f;
+        const float po_ratio = safe_ratio(buildup, partner.max_posture);
+        dl->AddRectFilled(ImVec2(origin.x, po_y), ImVec2(origin.x + bar_w, po_y + po_h),
+                          IM_COL32(22, 18, 12, 215));
+        const float pfill_x = origin.x + 1.0f + (bar_w - 2.0f) * po_ratio;
         dl->AddRectFilledMultiColor(
-            ImVec2(origin.x + 1.0f, po_y + 1.0f), ImVec2(fill_x, po_y + po_h - 1.0f),
-            IM_COL32(236, 178, 48, 255), IM_COL32(218, 122, 22, 255),
-            IM_COL32(185, 88, 16, 255), IM_COL32(204, 142, 28, 255));
+            ImVec2(origin.x + 1.0f, po_y), ImVec2(pfill_x, po_y + po_h),
+            IM_COL32(232, 174, 48, 255), IM_COL32(214, 118, 22, 255),
+            IM_COL32(178, 84, 16, 255), IM_COL32(198, 136, 28, 255));
+        dl->AddRect(ImVec2(origin.x, po_y), ImVec2(origin.x + bar_w, po_y + po_h),
+                    IM_COL32(120, 104, 72, 190), 0.0f, 0, 1.0f);
+        total_h = (po_y - origin.y) + po_h + 4.0f;
     }
-    dl->AddRect(ImVec2(origin.x, po_y), ImVec2(origin.x + width, po_y + po_h),
-                IM_COL32(128, 108, 72, 185), 0.0f, 0, 1.0f);
 
-    ImGui::Dummy(ImVec2(width, height));
+    if (font != nullptr) ImGui::PopFont();
+    ImGui::Dummy(ImVec2(bar_w + 4.0f, total_h));
 }
 
 }  // namespace
@@ -267,7 +269,7 @@ void Sekiro106UiOverlay::draw(bool menu_open) {
     if (prefs.show_hud && !menu_open) {
         const bool pure_fromsoft =
             partner.connected && prefs.fromsoft_party_hud && !prefs.show_status_strip;
-        ImGui::SetNextWindowPos(ImVec2(18.0f, 16.0f));
+        ImGui::SetNextWindowPos(pure_fromsoft ? ImVec2(32.0f, 28.0f) : ImVec2(14.0f, 14.0f));
         if (pure_fromsoft) {
             ImGui::SetNextWindowBgAlpha(0.0f);
         } else {
